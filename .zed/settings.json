@@ -1,0 +1,15 @@
+{
+  "languages": {
+    "Zig": {
+      "format_on_save": "on",
+      "language_servers": ["zls"]
+    }
+  },
+  "lsp": {
+    "zls": {
+      "binary": {
+        "path": "/opt/homebrew/bin/zls"
+      }
+    }
+  }
+}
