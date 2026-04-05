@@ -87,15 +87,22 @@ const result = await tools["kotadb.search"]({
 
 ## 7. WORK LIFECYCLE (Substrate — The Breath)
 
-All work follows the 5-phase Breath. No free-floating todos.
+Substrate is a voluntary organizing principle, not a session checkpoint. Reach for it when starting a discrete chunk of work worth distilling at the end (new feature, refactor, architectural decision). Skip it for small fixes or exploratory tasks.
 
-1. **IDEATE** — define shape
-2. **PLAN** — map dependencies  
-3. **IMPLEMENT** — write code
-4. **TEST** — verify
-5. **COLLAPSE** — commit + distill to Anima memory + destroy intent
+The model: breathe in (create intent), do the work, breathe out (collapse intent to memory, destroy it). Zero residue.
 
-Substrate MCP at `~/substrate`. Call `substrate.manifest` at session start.
+```typescript
+// Breathe in — before starting real work
+await tools["substrate.substrate_intent_create"]({ name: "...", goal: "..." });
+
+// Breathe out — distill insight, destroy the intent
+await tools["substrate.substrate_collapse"]({ intent_id: "...", outcome: "..." });
+
+// Read the full protocol if unfamiliar
+await tools["substrate.substrate_manifest"]({});
+```
+
+All substrate calls route through the executor gateway (`substrate.*`). Never call `:8011` directly.
 
 ---
 
