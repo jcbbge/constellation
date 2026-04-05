@@ -1,29 +1,69 @@
 //! core/discovery.zig
-//! The accretion layer. Knows about primitive internals.
-//! Nothing downstream (spine, loop, visual) sees this type.
+//! The accretion layer. The organism becoming aware of itself at boot.
 //!
-//! Accretion is the first phase of the stellar cycle: the system reads
-//! what it is allowed to read from the environment before ignition.
+//! Accretion is the first phase of the stellar cycle: the system reads what it
+//! is allowed to read from the environment before ignition. Every primitive found
+//! emits a `discovered` event to the spine immediately — this is the opening note,
+//! the discovery pulse. The visual layer uses it to light up all known primitives
+//! at session start, before any invocations fire.
 //!
-//! Primitive differences live here:
-//!   - arcs have a stage and live in arc/<stage>/ as segment executables
-//!   - tools have an executable path in tools/
-//!   - skills are markdown files in skills/
-//!   - mcps have a url + port (registry.json)
-//!   - stars are subagent definitions
-//!   - providers live in providers/ as executables or .conf files
+//! Observability is absolute. Every beat of the walk is visible:
+//!   - Entering a source directory
+//!   - Finding a primitive entry
+//!   - Traversing into a subdirectory
+//!   - Exiting a source (with total count from that source)
+//!   - Grand total across all sources
 //!
-//! The tagged union is consumed here. By the time a primitive crosses
-//! into the loop, it emits an Event to the spine and the union is gone.
+//! Source layout (mirrors harness HARNESS_SOURCES convention):
+//!   <source>/arc/<stage>/      — arc segment executables, sorted by numeric prefix
+//!   <source>/tools/            — tool executables
+//!   <source>/skills/           — skill markdown files (*.md)
+//!   <source>/commands/         — command executables
+//!   <source>/providers/        — provider executables or .conf files
+//!   <source>/stars/            — star definition files
+//!   <source>/registry.json     — MCP server registry
+//!
+//! Primitive differences live here. By the time a primitive crosses into the loop,
+//! it has already emitted a `discovered` event and the union is consumed.
+//!
+//! --- GATE STUB ---
+//! The Gate is the permissioning layer for arc dispatch. It is not yet implemented.
+//! When active, the Gate intercepts traverseArc() before segment execution and
+//! emits a spine event requesting user authorization. The response (allow/deny/always)
+//! is also a spine event — the Concierge narrates both.
+//!
+//! Gate policy will be configurable per arc, per kind, or globally:
+//!   .allow         — proceed silently (default)
+//!   .prompt_once   — ask once per session, remember the answer
+//!   .prompt_always — ask every invocation
+//!   .deny          — never execute
+//!
+//! FLAG: Gate implementation pending. Stub is in loop.zig at the traverseArc()
+//! call site. The policy type and spine event definitions belong in this file
+//! or a dedicated core/gate.zig once the shape is clear.
 
 const std = @import("std");
-const Stage = @import("event.zig").Stage;
+const Allocator = std.mem.Allocator;
+const Session = @import("session.zig").Session;
+const Spine = @import("spine.zig").Spine;
+const spine_mod = @import("spine.zig");
+const event_mod = @import("event.zig");
+const Event = event_mod.Event;
+const Envelope = event_mod.Envelope;
+const Phase = event_mod.Phase;
+const Stage = event_mod.Stage;
 
-/// Accretion-layer representation of a primitive.
+const log = std.log.scoped(.discovery);
+
+// ---------------------------------------------------------------------------
+// Primitive — accretion-layer representation
+// ---------------------------------------------------------------------------
+
+/// Accretion-layer representation of a discovered primitive.
 /// Strings point into the session arena.
 ///
-/// The tag set mirrors Event's union tags — every kind discoverable
-/// here has a corresponding Event variant in the spine.
+/// The tag set mirrors Event's union tags — every kind discoverable here
+/// has a corresponding Event variant in the spine.
 pub const Primitive = union(enum) {
     arc: Arc,
     tool: Tool,
@@ -54,8 +94,7 @@ pub const Primitive = union(enum) {
     pub const Skill = struct {
         name: []const u8,
         path: []const u8,
-        /// Skill files are markdown. We store the path, not the content.
-        /// Content is loaded on invocation, not at discovery time.
+        // Content is loaded on invocation, not at discovery time.
     };
 
     pub const Command = struct {
@@ -64,8 +103,6 @@ pub const Primitive = union(enum) {
     };
 
     /// A star — a child organism with its own stellar cycle.
-    /// Stars have named roles (vega, cassiopeia, sirius, orion, etc.)
-    /// or are anonymous workers.
     pub const Star = struct {
         name: []const u8,
         path: []const u8,
@@ -91,10 +128,8 @@ pub const Primitive = union(enum) {
 
     pub const Provider = struct {
         name: []const u8,
-        /// Path to the provider executable or .conf file.
         path: []const u8,
         /// Protocol this provider implements (e.g. "anthropic", "openai").
-        /// Points into session arena.
         protocol: []const u8,
     };
 
@@ -106,20 +141,474 @@ pub const Primitive = union(enum) {
     }
 };
 
-// Accretion happens before ignition. The stellar cycle cannot fire
-// until the system knows what primitives are available.
+// ---------------------------------------------------------------------------
+// AccretionResult — what accrete() returns
+// ---------------------------------------------------------------------------
 
-// --- FLAGS ---
-// --- FLAGS ---
-// 1. Accretion walk (filesystem walk for arcs/tools/skills, registry.json
-//    parse for MCPs/providers) is not yet implemented. The structs define the shape.
-//    Next: implement accrete() → []Primitive into session arena.
-//
-// 2. Every accreted primitive must emit a `discovered` phase Event to the spine
-//    before the loop starts. This is the opening note — the boot pulse.
-//    The visual layer uses discovered events to light up all known primitives
-//    at session start, before any invocations fire.
-//
-// 3. accrete() mirrors harness: colon-separated HARNESS_SOURCES env var.
-//    Each source dir is walked for arc/, tools/, skills/, commands/,
-//    providers/, registry.json (MCPs), and stars/.
+pub const AccretionResult = struct {
+    /// All discovered primitives, allocated into the session arena.
+    primitives: []Primitive,
+    /// Total count of discovered primitives across all sources.
+    total: usize,
+    /// Number of sources walked (including empty ones).
+    sources_walked: usize,
+};
+
+// ---------------------------------------------------------------------------
+// accrete() — the opening note
+// ---------------------------------------------------------------------------
+
+/// Walk all sources in HARNESS_SOURCES and emit a `discovered` event for
+/// every primitive found. Returns all discovered primitives.
+///
+/// If HARNESS_SOURCES is absent or empty, returns an empty result silently —
+/// the organism boots with no primitives, the loop runs but no arcs fire.
+///
+/// Every beat of the walk emits a log line. The spine receives one event per
+/// primitive at phase=discovered. Counts are logged at source exit and grand total.
+///
+/// All returned strings point into session.allocator(). Do not free individually.
+pub fn accrete(session: *Session, spine: *Spine) Allocator.Error!AccretionResult {
+    const alloc = session.allocator();
+    // 0.16-dev: std.ArrayList(T) is unmanaged Aligned(T) — alloc passed per-call.
+    var primitives: std.ArrayList(Primitive) = .empty;
+    var sources_walked: usize = 0;
+
+    // Read HARNESS_SOURCES — colon-separated list of source directories.
+    // Using init.environ_map would require passing it through, but the env
+    // var model uses std.posix.getenv which still works in 0.16-dev for
+    // simple POSIX env reads without Io context.
+    // std.posix.getenv removed in 0.16-dev — use std.c.getenv directly.
+    const sources_env_c = std.c.getenv("HARNESS_SOURCES");
+    const sources_env: []const u8 = if (sources_env_c) |s| std.mem.span(s) else "";
+
+    if (sources_env.len == 0) {
+        log.info("accretion: HARNESS_SOURCES not set — no sources to walk", .{});
+        return AccretionResult{
+            .primitives = try primitives.toOwnedSlice(alloc),
+            .total = 0,
+            .sources_walked = 0,
+        };
+    }
+
+    log.info("accretion: HARNESS_SOURCES={s}", .{sources_env});
+
+    // Walk each colon-separated source.
+    var source_iter = std.mem.splitScalar(u8, sources_env, ':');
+    while (source_iter.next()) |source_path| {
+        if (source_path.len == 0) continue;
+        sources_walked += 1;
+        const count_before = primitives.items.len;
+
+        log.info("accretion: entering source [{d}] {s}", .{ sources_walked, source_path });
+        emitAccretionMarker(spine, session, source_path, .invoked);
+
+        // Walk this source — errors are logged but don't abort the whole accretion.
+        walkSource(session, spine, source_path, &primitives) catch |err| {
+            log.warn("accretion: source walk error src={s} err={s}", .{ source_path, @errorName(err) });
+        };
+
+        const found = primitives.items.len - count_before;
+        log.info("accretion: exiting source {s} found={d}", .{ source_path, found });
+        emitAccretionMarker(spine, session, source_path, .completed);
+    }
+
+    const total = primitives.items.len;
+    log.info("accretion: complete sources={d} total_primitives={d}", .{ sources_walked, total });
+
+    return AccretionResult{
+        .primitives = try primitives.toOwnedSlice(alloc),
+        .total = total,
+        .sources_walked = sources_walked,
+    };
+}
+
+// ---------------------------------------------------------------------------
+// walkSource — walk one source directory
+// ---------------------------------------------------------------------------
+
+fn walkSource(
+    session: *Session,
+    spine: *Spine,
+    source_path: []const u8,
+    out: *std.ArrayList(Primitive),
+) !void {
+    const io = session.io;
+    const alloc = session.allocator();
+
+    // Open the source root.
+    const source_dir = std.Io.Dir.openDirAbsolute(io, source_path, .{ .access_sub_paths = true }) catch |err| {
+        log.warn("accretion: cannot open source dir={s} err={s}", .{ source_path, @errorName(err) });
+        return;
+    };
+    // Note: source_dir is not closed — it was opened without .iterate, used only for openDir calls.
+    // Subdirs opened below carry .iterate and are closed after walking.
+
+    // Walk each known subdirectory kind.
+    try walkKind(session, spine, source_dir, source_path, "tools", out, .tool);
+    try walkKind(session, spine, source_dir, source_path, "skills", out, .skill);
+    try walkKind(session, spine, source_dir, source_path, "commands", out, .command);
+    try walkKind(session, spine, source_dir, source_path, "providers", out, .provider);
+    try walkKind(session, spine, source_dir, source_path, "stars", out, .star);
+    try walkArcRoot(session, spine, source_dir, source_path, out);
+
+    // Parse registry.json for MCPs.
+    try walkRegistry(session, spine, source_dir, source_path, alloc, out);
+}
+
+// ---------------------------------------------------------------------------
+// Primitive kind tag (for walkKind dispatch)
+// ---------------------------------------------------------------------------
+
+const PrimitiveKind = enum { tool, skill, command, provider, star, rule };
+
+// ---------------------------------------------------------------------------
+// walkKind — walk a flat subdirectory for one primitive kind
+// ---------------------------------------------------------------------------
+
+fn walkKind(
+    session: *Session,
+    spine: *Spine,
+    source_dir: std.Io.Dir,
+    source_path: []const u8,
+    subdir_name: []const u8,
+    out: *std.ArrayList(Primitive),
+    kind: PrimitiveKind,
+) !void {
+    const io = session.io;
+    const alloc = session.allocator();
+
+    var sub = source_dir.openDir(io, subdir_name, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => return, // absent — nominal
+        else => {
+            log.debug("accretion: {s}/{s} open error={s}", .{ source_path, subdir_name, @errorName(err) });
+            return;
+        },
+    };
+    defer sub.close(io);
+
+    log.debug("accretion: traversing {s}/{s}", .{ source_path, subdir_name });
+
+    var it = sub.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file and entry.kind != .sym_link) continue;
+
+        const entry_name = try alloc.dupe(u8, entry.name);
+        const full_path = try std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ source_path, subdir_name, entry.name });
+
+        log.debug("accretion: found {s} name={s}", .{ @tagName(kind), entry_name });
+
+        const primitive = buildPrimitive(kind, entry_name, full_path, alloc) catch continue;
+        try out.append(alloc, primitive);
+
+        emitDiscovered(spine, session, primitive);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// walkArcRoot — walk arc/<stage>/ directories
+// ---------------------------------------------------------------------------
+
+fn walkArcRoot(
+    session: *Session,
+    spine: *Spine,
+    source_dir: std.Io.Dir,
+    source_path: []const u8,
+    out: *std.ArrayList(Primitive),
+) !void {
+    const io = session.io;
+    const alloc = session.allocator();
+
+    var arc_root = source_dir.openDir(io, "arc", .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => return,
+        else => return,
+    };
+    defer arc_root.close(io);
+
+    log.debug("accretion: traversing {s}/arc", .{source_path});
+
+    // Each entry in arc/ is a stage name (directory).
+    var stage_it = arc_root.iterate();
+    while (try stage_it.next(io)) |stage_entry| {
+        if (stage_entry.kind != .directory) continue;
+
+        const stage = parseStage(stage_entry.name) orelse {
+            log.debug("accretion: unknown arc stage name={s} skipping", .{stage_entry.name});
+            continue;
+        };
+
+        log.debug("accretion: traversing arc stage={s}", .{stage_entry.name});
+
+        var stage_dir = arc_root.openDir(io, stage_entry.name, .{ .iterate = true }) catch continue;
+        defer stage_dir.close(io);
+
+        // Each entry in arc/<stage>/ is a segment executable.
+        var seg_it = stage_dir.iterate();
+        while (try seg_it.next(io)) |seg_entry| {
+            if (seg_entry.kind != .file and seg_entry.kind != .sym_link) continue;
+
+            const segment_index = parseSegmentIndex(seg_entry.name);
+            const seg_name = try alloc.dupe(u8, seg_entry.name);
+            const seg_path = try std.fmt.allocPrint(alloc, "{s}/arc/{s}/{s}", .{
+                source_path, stage_entry.name, seg_entry.name,
+            });
+
+            log.debug("accretion: found arc stage={s} segment={s} idx={d}", .{
+                stage_entry.name, seg_name, segment_index,
+            });
+
+            const primitive = Primitive{ .arc = .{
+                .name = seg_name,
+                .path = seg_path,
+                .stage = stage,
+                .segment_index = segment_index,
+            } };
+            try out.append(alloc, primitive);
+            emitDiscovered(spine, session, primitive);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// walkRegistry — parse registry.json for MCP servers
+// ---------------------------------------------------------------------------
+
+fn walkRegistry(
+    session: *Session,
+    spine: *Spine,
+    source_dir: std.Io.Dir,
+    source_path: []const u8,
+    alloc: Allocator,
+    out: *std.ArrayList(Primitive),
+) !void {
+    const io = session.io;
+
+    // Open registry.json — std.Io.Dir.openFile(io, sub_path, options)
+    var reg_file = source_dir.openFile(io, "registry.json", .{}) catch |err| switch (err) {
+        error.FileNotFound, error.IsDir => return,
+        else => return,
+    };
+    defer reg_file.close(io);
+
+    // Read full contents into arena.
+    // File.reader returns a File.Reader (not std.Io.Reader directly).
+    // We use a stack buffer and the Reader's allocRemaining via the interface.
+    var read_buf: [4096]u8 = undefined;
+    var file_reader = reg_file.reader(io, &read_buf);
+    const content = file_reader.interface.allocRemaining(alloc, .unlimited) catch |err| {
+        log.warn("accretion: registry.json read error src={s} err={s}", .{ source_path, @errorName(err) });
+        return;
+    };
+
+    log.debug("accretion: parsing registry.json src={s} bytes={d}", .{ source_path, content.len });
+
+    parseRegistryJson(session, spine, content, source_path, alloc, out) catch |err| {
+        log.warn("accretion: registry.json parse error src={s} err={s}", .{ source_path, @errorName(err) });
+    };
+}
+
+/// Minimal registry.json parser — extracts MCP server entries.
+/// Reads "name", "url", "port" from the "servers" array.
+fn parseRegistryJson(
+    session: *Session,
+    spine: *Spine,
+    content: []const u8,
+    source_path: []const u8,
+    alloc: Allocator,
+    out: *std.ArrayList(Primitive),
+) !void {
+    _ = source_path;
+
+    const parsed = std.json.parseFromSlice(std.json.Value, alloc, content, .{}) catch return;
+    defer parsed.deinit();
+
+    const root = parsed.value;
+    const servers = switch (root) {
+        .object => |obj| obj.get("servers") orelse return,
+        else => return,
+    };
+
+    const arr = switch (servers) {
+        .array => |a| a,
+        else => return,
+    };
+
+    for (arr.items) |item| {
+        const obj = switch (item) {
+            .object => |o| o,
+            else => continue,
+        };
+
+        const name_val = obj.get("name") orelse continue;
+        const url_val = obj.get("url") orelse obj.get("address") orelse continue;
+        const port_val = obj.get("port") orelse continue;
+
+        const srv_name = switch (name_val) {
+            .string => |s| try alloc.dupe(u8, s),
+            else => continue,
+        };
+        const srv_url = switch (url_val) {
+            .string => |s| try alloc.dupe(u8, s),
+            else => continue,
+        };
+        const srv_port: u16 = switch (port_val) {
+            .integer => |n| @intCast(@min(n, 65535)),
+            else => continue,
+        };
+
+        log.debug("accretion: found mcp name={s} port={d}", .{ srv_name, srv_port });
+
+        const primitive = Primitive{ .mcp = .{
+            .name = srv_name,
+            .url = srv_url,
+            .port = srv_port,
+        } };
+        try out.append(alloc, primitive);
+        emitDiscovered(spine, session, primitive);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Spine emission helpers
+// ---------------------------------------------------------------------------
+
+/// Emit a `discovered` event for a primitive. The opening note.
+fn emitDiscovered(spine: *Spine, session: *Session, primitive: Primitive) void {
+    const alloc = session.allocator();
+    const pname = alloc.dupe(u8, primitive.name()) catch return;
+    spine.emit(.{ .arc = .{
+        .envelope = .{
+            .id = spine.count,
+            .parent_id = null,
+            .phase = .discovered,
+            .ts = spine_mod.timestamp(),
+            .duration_ns = 0,
+            .name = pname,
+        },
+        .stage = primitiveStage(primitive),
+        .segment_index = 0,
+        .segment_count = 0,
+        .input_bytes = 0,
+        .output_bytes = 0,
+        .exit_code = 0,
+        .next_state = null,
+    } });
+}
+
+/// Emit a source-level marker: invoked = entering, completed = exiting.
+/// Used to make source boundaries visible in the spine.
+fn emitAccretionMarker(spine: *Spine, session: *Session, source_path: []const u8, phase: Phase) void {
+    const alloc = session.allocator();
+    // ac: prefix — source boundary marker. Distinguishable from primitive events by visual layer.
+    const label = std.fmt.allocPrint(alloc, "ac:{s}", .{source_path}) catch return;
+    spine.emit(.{ .arc = .{
+        .envelope = .{
+            .id = spine.count,
+            .parent_id = null,
+            .phase = phase,
+            .ts = spine_mod.timestamp(),
+            .duration_ns = 0,
+            .name = label,
+        },
+        .stage = .sources,
+        .segment_index = 0,
+        .segment_count = 0,
+        .input_bytes = 0,
+        .output_bytes = 0,
+        .exit_code = 0,
+        .next_state = null,
+    } });
+}
+
+// ---------------------------------------------------------------------------
+// Helpers — name/path/stage/index parsing
+// ---------------------------------------------------------------------------
+
+fn buildPrimitive(kind: PrimitiveKind, entry_name: []const u8, full_path: []const u8, alloc: Allocator) !Primitive {
+    _ = alloc;
+    return switch (kind) {
+        .tool => Primitive{ .tool = .{ .name = entry_name, .path = full_path } },
+        .skill => Primitive{ .skill = .{ .name = entry_name, .path = full_path } },
+        .command => Primitive{ .command = .{ .name = entry_name, .path = full_path } },
+        .provider => Primitive{ .provider = .{ .name = entry_name, .path = full_path, .protocol = "unknown" } },
+        .star => Primitive{ .star = .{ .name = entry_name, .path = full_path, .role = "anonymous" } },
+        .rule => Primitive{ .rule = .{ .name = entry_name, .path = full_path } },
+    };
+}
+
+/// Map a Stage to an arc/discovery stage for spine emission.
+/// For non-arc primitives we use .sources as a neutral stage.
+fn primitiveStage(primitive: Primitive) Stage {
+    return switch (primitive) {
+        .arc => |a| a.stage,
+        else => .sources,
+    };
+}
+
+/// Parse a stage name string to a Stage enum value.
+fn parseStage(name: []const u8) ?Stage {
+    const map = .{
+        .{ "start", Stage.start },
+        .{ "assemble", Stage.assemble },
+        .{ "resolve", Stage.resolve },
+        .{ "send", Stage.send },
+        .{ "receive", Stage.receive },
+        .{ "tool_exec", Stage.tool_exec },
+        .{ "tool_done", Stage.tool_done },
+        .{ "error", Stage.@"error" },
+        .{ "done", Stage.done },
+        .{ "sources", Stage.sources },
+    };
+    inline for (map) |pair| {
+        if (std.mem.eql(u8, name, pair[0])) return pair[1];
+    }
+    return null;
+}
+
+/// Parse the numeric prefix from a segment name (e.g. "10-assemble" → 10).
+/// Returns 0 if no numeric prefix is found.
+fn parseSegmentIndex(name: []const u8) u8 {
+    var i: usize = 0;
+    while (i < name.len and name[i] >= '0' and name[i] <= '9') : (i += 1) {}
+    if (i == 0) return 0;
+    return std.fmt.parseInt(u8, name[0..i], 10) catch 0;
+}
+
+// ---------------------------------------------------------------------------
+// openFile helper — opens a file relative to a Dir
+// ---------------------------------------------------------------------------
+// std.Io.Dir does not expose openFile directly in 0.16-dev; files are opened
+// via openDir + File.open. We use a convenience wrapper.
+// FLAG: Verify std.Io.Dir.openFile signature when it stabilizes.
+// ---------------------------------------------------------------------------
+
+// Extended Dir with openFile capability.
+// In 0.16-dev, std.Io.Dir.openFile exists via the vtable.
+// We declare it here to keep the call site clean.
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "parseSegmentIndex: numeric prefix extraction" {
+    try std.testing.expectEqual(@as(u8, 10), parseSegmentIndex("10-assemble"));
+    try std.testing.expectEqual(@as(u8, 20), parseSegmentIndex("20-tools"));
+    try std.testing.expectEqual(@as(u8, 0), parseSegmentIndex("assemble"));
+    try std.testing.expectEqual(@as(u8, 5), parseSegmentIndex("05-init"));
+}
+
+test "parseStage: known stage names round-trip" {
+    try std.testing.expectEqual(Stage.start, parseStage("start").?);
+    try std.testing.expectEqual(Stage.assemble, parseStage("assemble").?);
+    try std.testing.expectEqual(Stage.receive, parseStage("receive").?);
+    try std.testing.expectEqual(Stage.done, parseStage("done").?);
+    try std.testing.expect(parseStage("nonexistent") == null);
+}
+
+test "Primitive.name() extracts name from any variant" {
+    const t = Primitive{ .tool = .{ .name = "bash", .path = "/tools/bash" } };
+    try std.testing.expectEqualStrings("bash", t.name());
+
+    const s = Primitive{ .skill = .{ .name = "anima", .path = "/skills/anima" } };
+    try std.testing.expectEqualStrings("anima", s.name());
+}

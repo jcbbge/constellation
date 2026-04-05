@@ -126,13 +126,20 @@ pub const ArcEvent = struct {
     envelope: Envelope,
     stage: Stage,
     /// Numeric sort prefix of this segment (e.g. 10, 20, 50).
+    /// 0 = arc-level event (not a specific segment).
     segment_index: u8,
     /// Total segments composing this arc.
+    /// 0 = arc-level event.
     segment_count: u8,
     /// Bytes received on stdin from the previous segment (or loop context).
     input_bytes: u64,
     /// Bytes written to stdout (passed to next segment or returned to loop).
     output_bytes: u64,
+    /// Process exit code of the segment executable.
+    /// 0 = success. Non-zero = dissonance — the visual layer treats this distinctly.
+    /// Meaningful only on segment-level events (segment_count > 0).
+    /// Arc-level events set this to 0.
+    exit_code: u8,
     /// The next_state value the final segment emitted, if any.
     /// null = arc did not declare a transition (gate closed — loop stops).
     /// Points into session arena.

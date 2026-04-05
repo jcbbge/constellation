@@ -15,6 +15,7 @@ pub const std_options: std.Options = .{
 };
 const Spine = @import("core/spine.zig").Spine;
 const loop = @import("core/loop.zig");
+const discovery = @import("core/discovery.zig");
 
 pub fn main(init: std.process.Init) !void {
     // DebugAllocator replaces GeneralPurposeAllocator in 0.16-dev.
@@ -24,12 +25,15 @@ pub fn main(init: std.process.Init) !void {
     const allocator = gpa.allocator();
 
     // Session arena — owns all string memory for this run
-    var session = try Session.init(allocator, "dev-boot");
+    var session = try Session.init(allocator, "dev-boot", init.io);
     defer session.deinit();
 
     // Telemetry spine — fixed ring buffer, 4096 events
     var spine = try Spine.init(allocator, 4096);
     defer spine.deinit();
+
+    // Accretion — the opening note. Discovery pulse before ignition.
+    const accretion = try discovery.accrete(&session, &spine);
 
     // Run the loop
     const result = loop.run(
@@ -45,6 +49,7 @@ pub fn main(init: std.process.Init) !void {
     const writer = &w.interface;
 
     try writer.print("loop result: {s}\n", .{@tagName(result)});
+    try writer.print("accretion: sources={d} primitives={d}\n", .{ accretion.sources_walked, accretion.total });
     try writer.print("spine events: {d}\n", .{spine.count});
 
     // Print last N events
