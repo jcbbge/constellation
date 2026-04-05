@@ -1,5 +1,18 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Session = @import("core/session.zig").Session;
+
+/// Log configuration.
+/// In Debug builds: all scopes at debug level.
+/// In Release builds: info and above only (debug calls compiled out entirely).
+pub const std_options: std.Options = .{
+    .log_level = if (builtin.mode == .Debug) .debug else .info,
+    // Per-scope overrides — dial individual subsystems up or down:
+    // .log_scope_levels = &.{
+    //     .{ .scope = .spine, .level = .warn },  // quiet the spine
+    //     .{ .scope = .loop,  .level = .debug }, // verbose loop
+    // },
+};
 const Spine = @import("core/spine.zig").Spine;
 const loop = @import("core/loop.zig");
 

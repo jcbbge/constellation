@@ -16,6 +16,7 @@
 //! The loop does not know what hooks do. It knows states and transitions.
 
 const std = @import("std");
+const log = std.log.scoped(.loop);
 const Session = @import("session.zig").Session;
 const Spine = @import("spine.zig").Spine;
 const spine_mod = @import("spine.zig");
@@ -57,6 +58,8 @@ pub fn run(
     var context: []const u8 = initial_context;
     var iterations: usize = 0;
 
+    log.info("loop start: max_turns={d}", .{config.max_turns});
+
     while (current_stage) |stage| {
         // Safety: prevent infinite loops
         if (iterations > config.max_turns * 3) {
@@ -67,11 +70,13 @@ pub fn run(
 
         // Emit: stage invoked
         const ts_start = spine_mod.timestamp();
+        log.debug("stage={s} iter={d}", .{ stageName(stage), iterations });
         emitHookEvent(spine, session, .invoked, stage, stageName(stage));
 
         // Dispatch the hook pipeline for this stage.
         // Returns next_state and new context JSON.
         const dispatch_result = dispatchStage(session, stage, context) catch {
+            log.err("dispatch failed: stage={s}", .{stageName(stage)});
             emitHookEvent(spine, session, .errored, stage, stageName(stage));
             // Mirror harness: on error, transition to .error stage.
             // If already in error stage, stop.
@@ -102,8 +107,14 @@ pub fn run(
 
         context = dispatch_result.context;
         current_stage = dispatch_result.next_stage;
+        if (dispatch_result.next_stage) |next| {
+            log.debug("transition: {s} → {s}", .{ stageName(stage), stageName(next) });
+        } else {
+            log.debug("transition: {s} → (stop)", .{stageName(stage)});
+        }
     }
 
+    log.info("loop complete: {d} iterations, {d} spine events", .{ iterations, spine.count });
     return .completed;
 }
 

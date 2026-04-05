@@ -14,6 +14,8 @@ const std = @import("std");
 const Event = @import("event.zig").Event;
 const Allocator = std.mem.Allocator;
 
+const log = std.log.scoped(.spine);
+
 /// Default ring buffer capacity.
 /// 4096 events * ~64 bytes each = ~256KB. Fits in L2 cache.
 pub const DEFAULT_CAPACITY: usize = 4096;
@@ -44,6 +46,17 @@ pub const Spine = struct {
     /// If the buffer is full, overwrites the oldest event (ring behavior).
     /// This is the only write path. It is intentionally simple.
     pub fn emit(self: *Spine, event: Event) void {
+        const ev = event.envelope();
+        if (self.count > 0 and self.count % self.capacity == 0) {
+            log.warn("ring buffer full ({d} events) — overwriting oldest", .{self.capacity});
+        }
+        log.debug("emit id={d} kind={s} phase={s} name={s} dur={d}ns", .{
+            ev.id,
+            @tagName(event),
+            @tagName(ev.phase),
+            ev.name,
+            ev.duration_ns,
+        });
         self.buffer[self.head % self.capacity] = event;
         self.head = (self.head + 1) % self.capacity;
         self.count += 1;

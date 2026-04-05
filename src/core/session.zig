@@ -11,6 +11,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+const log = std.log.scoped(.session);
+
 pub const Session = struct {
     id: []const u8,
     arena: std.heap.ArenaAllocator,
@@ -22,6 +24,7 @@ pub const Session = struct {
         var arena = std.heap.ArenaAllocator.init(gpa);
         const alloc = arena.allocator();
         const id_copy = try alloc.dupe(u8, id);
+        log.info("session init: id={s}", .{id_copy});
         return Session{
             .id = id_copy,
             .arena = arena,
@@ -37,6 +40,7 @@ pub const Session = struct {
     /// End the session. Frees all memory allocated through session.allocator().
     /// After this call, all []const u8 slices from this session are invalid.
     pub fn deinit(self: *Session) void {
+        log.info("session deinit: id={s}", .{self.id});
         self.arena.deinit();
     }
 };
