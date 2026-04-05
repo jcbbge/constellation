@@ -65,12 +65,12 @@ fn drainAndLog(spine: *const Spine, label: []const u8) void {
 
         // Print the kind tag
         const kind_tag = switch (e) {
-            .hook => "HOOK    ",
+            .arc => "ARC     ",
             .tool => "TOOL    ",
             .mcp => "MCP     ",
             .provider => "PROVIDER",
             .skill => "SKILL   ",
-            .subagent => "SUBAGENT",
+            .star => "STAR    ",
             .command => "COMMAND ",
             .rule => "RULE    ",
             .plugin => "PLUGIN  ",
@@ -89,10 +89,10 @@ fn drainAndLog(spine: *const Spine, label: []const u8) void {
 
         // Per-kind detail line
         switch (e) {
-            .hook => |h| std.debug.print("│           stage={s}  pipe={d}/{d}  in={d}B  out={d}B  next={s}\n", .{
+            .arc => |h| std.debug.print("│           stage={s}  seg={d}/{d}  in={d}B  out={d}B  next={s}\n", .{
                 @tagName(h.stage),
-                h.pipeline_index + 1,
-                h.pipeline_total,
+                h.segment_index + 1,
+                h.segment_count,
                 h.input_bytes,
                 h.output_bytes,
                 if (h.next_state) |ns| ns else "—",
@@ -110,8 +110,8 @@ fn drainAndLog(spine: *const Spine, label: []const u8) void {
             .skill => |s| std.debug.print("│           skill={s}  bytes={d}  target={s}\n", .{
                 s.skill_name, s.content_bytes, s.injection_target,
             }),
-            .subagent => |s| std.debug.print("│           agent={s}  model={s}  turns={d}  depth={d}\n", .{
-                s.agent_id, s.model, s.turn_count, s.depth,
+            .star => |s| std.debug.print("│           star={s}  role={s}  model={s}  cycles={d}  depth={d}\n", .{
+                s.star_id, s.role, s.model, s.cycle_count, s.depth,
             }),
             .command => |c| std.debug.print("│           cmd={s}  exit={d}  out={d}B\n", .{
                 c.command_name, c.exit_code, c.output_bytes,
@@ -148,10 +148,10 @@ test "lifecycle: system boot — discovery pulse" {
     defer spine.deinit();
 
     // The opening note: every primitive discovered at boot
-    spine.emit(.{ .hook    = .{ .envelope = env(a, 0, null, .discovered, "10-start",   0), .stage = .start,    .pipeline_index = 0, .pipeline_total = 1, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .hook    = .{ .envelope = env(a, 1, null, .discovered, "10-assemble",0), .stage = .assemble, .pipeline_index = 0, .pipeline_total = 3, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .hook    = .{ .envelope = env(a, 2, null, .discovered, "20-assemble",0), .stage = .assemble, .pipeline_index = 1, .pipeline_total = 3, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .hook    = .{ .envelope = env(a, 3, null, .discovered, "30-assemble",0), .stage = .assemble, .pipeline_index = 2, .pipeline_total = 3, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
+    spine.emit(.{ .arc    = .{ .envelope = env(a, 0, null, .discovered, "10-start",   0), .stage = .start,    .segment_index = 0, .segment_count = 1, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
+    spine.emit(.{ .arc    = .{ .envelope = env(a, 1, null, .discovered, "10-assemble",0), .stage = .assemble, .segment_index = 0, .segment_count = 3, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
+    spine.emit(.{ .arc    = .{ .envelope = env(a, 2, null, .discovered, "20-assemble",0), .stage = .assemble, .segment_index = 1, .segment_count = 3, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
+    spine.emit(.{ .arc    = .{ .envelope = env(a, 3, null, .discovered, "30-assemble",0), .stage = .assemble, .segment_index = 2, .segment_count = 3, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
     spine.emit(.{ .tool    = .{ .envelope = env(a, 4, null, .discovered, "bash",        0), .tool_name = "bash",      .input_bytes = 0, .output_bytes = 0, .exit_code = 0 } });
     spine.emit(.{ .tool    = .{ .envelope = env(a, 5, null, .discovered, "read_file",   0), .tool_name = "read_file", .input_bytes = 0, .output_bytes = 0, .exit_code = 0 } });
     spine.emit(.{ .mcp     = .{ .envelope = env(a, 6, null, .discovered, "anima",       0), .server_name = "anima",   .method = "",      .latency_ms = 0, .tokens_in = 0, .tokens_out = 0 } });
@@ -185,8 +185,8 @@ test "lifecycle: one full loop turn with nested tool + MCP" {
     defer spine.deinit();
 
     // ── assemble stage ──────────────────────────────────────────────────────
-    spine.emit(.{ .hook = .{ .envelope = env(a, 10, null, .invoked, "10-assemble", 0),
-        .stage = .assemble, .pipeline_index = 0, .pipeline_total = 2,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 10, null, .invoked, "10-assemble", 0),
+        .stage = .assemble, .segment_index = 0, .segment_count = 2,
         .input_bytes = 2, .output_bytes = 0, .next_state = null } });
 
     // skill loaded during assemble (child of assemble hook id=10)
@@ -195,20 +195,20 @@ test "lifecycle: one full loop turn with nested tool + MCP" {
     spine.emit(.{ .skill = .{ .envelope = env(a, 12, 10, .completed, "anima", 1_200_000),
         .skill_name = "anima", .content_bytes = 4096, .injection_target = "system" } });
 
-    spine.emit(.{ .hook = .{ .envelope = env(a, 13, null, .invoked, "20-assemble", 0),
-        .stage = .assemble, .pipeline_index = 1, .pipeline_total = 2,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 13, null, .invoked, "20-assemble", 0),
+        .stage = .assemble, .segment_index = 1, .segment_count = 2,
         .input_bytes = 4100, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .hook = .{ .envelope = env(a, 14, null, .completed, "20-assemble", 800_000),
-        .stage = .assemble, .pipeline_index = 1, .pipeline_total = 2,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 14, null, .completed, "20-assemble", 800_000),
+        .stage = .assemble, .segment_index = 1, .segment_count = 2,
         .input_bytes = 4100, .output_bytes = 4200, .next_state = "send" } });
 
-    spine.emit(.{ .hook = .{ .envelope = env(a, 15, null, .completed, "10-assemble", 2_100_000),
-        .stage = .assemble, .pipeline_index = 0, .pipeline_total = 2,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 15, null, .completed, "10-assemble", 2_100_000),
+        .stage = .assemble, .segment_index = 0, .segment_count = 2,
         .input_bytes = 2, .output_bytes = 4200, .next_state = null } });
 
     // ── send → provider ─────────────────────────────────────────────────────
-    spine.emit(.{ .hook = .{ .envelope = env(a, 16, null, .invoked, "10-send", 0),
-        .stage = .send, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 16, null, .invoked, "10-send", 0),
+        .stage = .send, .segment_index = 0, .segment_count = 1,
         .input_bytes = 4200, .output_bytes = 0, .next_state = null } });
 
     // provider call nested inside send hook
@@ -218,7 +218,7 @@ test "lifecycle: one full loop turn with nested tool + MCP" {
         .stream_chunks = 0, .ttfb_ms = 0, .stop_reason = "" } });
 
     // progress events: each stream chunk = one particle in the visualizer
-    spine.emit(.{ .provider = .{ .envelope = env(a, 18, 16, .progress, "anthropic", 380_000_000),
+    spine.emit(.{ .provider = .{ .envelope = env(a, 18, 16, .tick, "anthropic", 380_000_000),
         .provider_name = "anthropic", .model = "claude-sonnet-4-5",
         .prompt_tokens = 1024, .completion_tokens = 64,
         .stream_chunks = 12, .ttfb_ms = 380, .stop_reason = "" } });
@@ -228,21 +228,21 @@ test "lifecycle: one full loop turn with nested tool + MCP" {
         .prompt_tokens = 1024, .completion_tokens = 256,
         .stream_chunks = 47, .ttfb_ms = 380, .stop_reason = "tool_calls" } });
 
-    spine.emit(.{ .hook = .{ .envelope = env(a, 20, null, .completed, "10-send", 1_200_500_000),
-        .stage = .send, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 20, null, .completed, "10-send", 1_200_500_000),
+        .stage = .send, .segment_index = 0, .segment_count = 1,
         .input_bytes = 4200, .output_bytes = 1800, .next_state = "receive" } });
 
     // ── receive ─────────────────────────────────────────────────────────────
-    spine.emit(.{ .hook = .{ .envelope = env(a, 21, null, .invoked, "10-receive", 0),
-        .stage = .receive, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 21, null, .invoked, "10-receive", 0),
+        .stage = .receive, .segment_index = 0, .segment_count = 1,
         .input_bytes = 1800, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .hook = .{ .envelope = env(a, 22, null, .completed, "10-receive", 4_000_000),
-        .stage = .receive, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 22, null, .completed, "10-receive", 4_000_000),
+        .stage = .receive, .segment_index = 0, .segment_count = 1,
         .input_bytes = 1800, .output_bytes = 512, .next_state = "tool_exec" } });
 
     // ── tool_exec — tool invoked (nested under loop, not under a hook) ──────
-    spine.emit(.{ .hook = .{ .envelope = env(a, 23, null, .invoked, "10-tool_exec", 0),
-        .stage = .tool_exec, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 23, null, .invoked, "10-tool_exec", 0),
+        .stage = .tool_exec, .segment_index = 0, .segment_count = 1,
         .input_bytes = 512, .output_bytes = 0, .next_state = null } });
 
     // bash tool — child of tool_exec hook id=23
@@ -260,16 +260,16 @@ test "lifecycle: one full loop turn with nested tool + MCP" {
     spine.emit(.{ .tool = .{ .envelope = env(a, 27, 23, .completed, "bash", 320_000_000),
         .tool_name = "bash", .input_bytes = 80, .output_bytes = 2048, .exit_code = 0 } });
 
-    spine.emit(.{ .hook = .{ .envelope = env(a, 28, null, .completed, "10-tool_exec", 325_000_000),
-        .stage = .tool_exec, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 28, null, .completed, "10-tool_exec", 325_000_000),
+        .stage = .tool_exec, .segment_index = 0, .segment_count = 1,
         .input_bytes = 512, .output_bytes = 2048, .next_state = "tool_done" } });
 
     // ── tool_done → assemble (loop again) ───────────────────────────────────
-    spine.emit(.{ .hook = .{ .envelope = env(a, 29, null, .invoked, "10-tool_done", 0),
-        .stage = .tool_done, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 29, null, .invoked, "10-tool_done", 0),
+        .stage = .tool_done, .segment_index = 0, .segment_count = 1,
         .input_bytes = 2048, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .hook = .{ .envelope = env(a, 30, null, .completed, "10-tool_done", 1_500_000),
-        .stage = .tool_done, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 30, null, .completed, "10-tool_done", 1_500_000),
+        .stage = .tool_done, .segment_index = 0, .segment_count = 1,
         .input_bytes = 2048, .output_bytes = 2100, .next_state = "assemble" } });
 
     drainAndLog(&spine, "LOOP TURN — assemble→send→receive→tool_exec→tool_done");
@@ -307,57 +307,57 @@ test "lifecycle: one full loop turn with nested tool + MCP" {
 }
 
 // ---------------------------------------------------------------------------
-// Test 3: Subagent spawn lifecycle
+// Test 3: Star lifecycle
 //
-// Simulates a subagent being born, pulsing with progress events, and dying.
-// depth=1 means it was spawned from the root session (not from another subagent).
-// In the visualizer: a child organism entering the frame, pulsing, then fading.
+// Simulates a star being born, pulsing with tick events (stellar cycles), and dying.
+// depth=1 means it was spawned from the root session (not from another star).
+// In the visualizer: a child organism entering the frame, ticking, then supernova.
 // ---------------------------------------------------------------------------
 
-test "lifecycle: subagent spawn — birth, pulse, death" {
+test "lifecycle: star spawn — birth, ticks, death" {
     var gpa: std.heap.DebugAllocator(.{}) = .init;
     defer _ = gpa.deinit();
     const alloc = gpa.allocator();
 
-    var session = try Session.init(alloc, "test-subagent");
+    var session = try Session.init(alloc, "test-star");
     defer session.deinit();
     const a = session.allocator();
 
     var spine = try Spine.init(alloc, 256);
     defer spine.deinit();
 
-    // Parent tool_exec hook spawns a subagent (parent_id = hook id=40)
-    spine.emit(.{ .hook = .{ .envelope = env(a, 40, null, .invoked, "10-tool_exec", 0),
-        .stage = .tool_exec, .pipeline_index = 0, .pipeline_total = 1,
+    // Parent tool_exec arc spawns a star (parent_id = arc id=40)
+    spine.emit(.{ .arc = .{ .envelope = env(a, 40, null, .invoked, "10-tool_exec", 0),
+        .stage = .tool_exec, .segment_index = 0, .segment_count = 1,
         .input_bytes = 256, .output_bytes = 0, .next_state = null } });
 
-    // Subagent born — child of hook id=40
-    spine.emit(.{ .subagent = .{ .envelope = env(a, 41, 40, .invoked, "test-writer-agent", 0),
-        .agent_id = "sub-001", .model = "claude-haiku-3-5",
-        .turn_count = 0, .depth = 1 } });
+    // Star born — child of arc id=40
+    spine.emit(.{ .star = .{ .envelope = env(a, 41, 40, .invoked, "test-writer-agent", 0),
+        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
+        .cycle_count = 0, .depth = 1 } });
 
-    // Subagent pulses (progress) — turn_count increments each loop turn
-    spine.emit(.{ .subagent = .{ .envelope = env(a, 42, 40, .progress, "test-writer-agent", 800_000_000),
-        .agent_id = "sub-001", .model = "claude-haiku-3-5",
-        .turn_count = 1, .depth = 1 } });
-    spine.emit(.{ .subagent = .{ .envelope = env(a, 43, 40, .progress, "test-writer-agent", 1_600_000_000),
-        .agent_id = "sub-001", .model = "claude-haiku-3-5",
-        .turn_count = 2, .depth = 1 } });
-    spine.emit(.{ .subagent = .{ .envelope = env(a, 44, 40, .progress, "test-writer-agent", 2_400_000_000),
-        .agent_id = "sub-001", .model = "claude-haiku-3-5",
-        .turn_count = 3, .depth = 1 } });
+    // Star ticks — cycle_count increments each stellar cycle
+    spine.emit(.{ .star = .{ .envelope = env(a, 42, 40, .tick, "test-writer-agent", 800_000_000),
+        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
+        .cycle_count = 1, .depth = 1 } });
+    spine.emit(.{ .star = .{ .envelope = env(a, 43, 40, .tick, "test-writer-agent", 1_600_000_000),
+        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
+        .cycle_count = 2, .depth = 1 } });
+    spine.emit(.{ .star = .{ .envelope = env(a, 44, 40, .tick, "test-writer-agent", 2_400_000_000),
+        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
+        .cycle_count = 3, .depth = 1 } });
 
-    // Subagent dies — completed, 3 turns lived
-    spine.emit(.{ .subagent = .{ .envelope = env(a, 45, 40, .completed, "test-writer-agent", 3_100_000_000),
-        .agent_id = "sub-001", .model = "claude-haiku-3-5",
-        .turn_count = 3, .depth = 1 } });
+    // Star goes supernova — 3 cycles lived
+    spine.emit(.{ .star = .{ .envelope = env(a, 45, 40, .supernova, "test-writer-agent", 3_100_000_000),
+        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
+        .cycle_count = 3, .depth = 1 } });
 
-    // Parent hook completes after subagent finishes
-    spine.emit(.{ .hook = .{ .envelope = env(a, 46, null, .completed, "10-tool_exec", 3_150_000_000),
-        .stage = .tool_exec, .pipeline_index = 0, .pipeline_total = 1,
+    // Parent arc completes after star finishes
+    spine.emit(.{ .arc = .{ .envelope = env(a, 46, null, .completed, "10-tool_exec", 3_150_000_000),
+        .stage = .tool_exec, .segment_index = 0, .segment_count = 1,
         .input_bytes = 256, .output_bytes = 4096, .next_state = "tool_done" } });
 
-    drainAndLog(&spine, "SUBAGENT — birth (turn=0) → 3 pulses → death");
+    drainAndLog(&spine, "STAR — birth (cycle=0) → 3 ticks → supernova");
 
     try std.testing.expectEqual(@as(usize, 7), spine.count);
 
@@ -365,8 +365,8 @@ test "lifecycle: subagent spawn — birth, pulse, death" {
     var events: [16]Event = undefined;
     const n = spine.recent(&events);
     for (events[0..n]) |e| {
-        if (e == .subagent) {
-            try std.testing.expectEqual(@as(u8, 1), e.subagent.depth);
+        if (e == .star) {
+            try std.testing.expectEqual(@as(u8, 1), e.star.depth);
         }
     }
 }
@@ -391,8 +391,8 @@ test "lifecycle: error path — hook failure → error stage" {
     defer spine.deinit();
 
     // send stage starts fine
-    spine.emit(.{ .hook = .{ .envelope = env(a, 50, null, .invoked, "10-send", 0),
-        .stage = .send, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 50, null, .invoked, "10-send", 0),
+        .stage = .send, .segment_index = 0, .segment_count = 1,
         .input_bytes = 2000, .output_bytes = 0, .next_state = null } });
 
     // provider fails
@@ -406,16 +406,16 @@ test "lifecycle: error path — hook failure → error stage" {
         .stream_chunks = 0, .ttfb_ms = 0, .stop_reason = "error" } });
 
     // send hook errored
-    spine.emit(.{ .hook = .{ .envelope = env(a, 53, null, .errored, "10-send", 5_000_500_000),
-        .stage = .send, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 53, null, .errored, "10-send", 5_000_500_000),
+        .stage = .send, .segment_index = 0, .segment_count = 1,
         .input_bytes = 2000, .output_bytes = 0, .next_state = null } });
 
     // loop transitions to error stage
-    spine.emit(.{ .hook = .{ .envelope = env(a, 54, null, .invoked, "10-error", 0),
-        .stage = .@"error", .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 54, null, .invoked, "10-error", 0),
+        .stage = .@"error", .segment_index = 0, .segment_count = 1,
         .input_bytes = 0, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .hook = .{ .envelope = env(a, 55, null, .completed, "10-error", 200_000_000),
-        .stage = .@"error", .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 55, null, .completed, "10-error", 200_000_000),
+        .stage = .@"error", .segment_index = 0, .segment_count = 1,
         .input_bytes = 0, .output_bytes = 64, .next_state = null } });  // empty next_state = stop
 
     drainAndLog(&spine, "ERROR PATH — send failure → error stage → stop");
@@ -452,11 +452,11 @@ test "lifecycle: system shutdown — final chord" {
     defer spine.deinit();
 
     // done stage — the final state
-    spine.emit(.{ .hook = .{ .envelope = env(a, 60, null, .invoked, "10-done", 0),
-        .stage = .done, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 60, null, .invoked, "10-done", 0),
+        .stage = .done, .segment_index = 0, .segment_count = 1,
         .input_bytes = 128, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .hook = .{ .envelope = env(a, 61, null, .completed, "10-done", 50_000_000),
-        .stage = .done, .pipeline_index = 0, .pipeline_total = 1,
+    spine.emit(.{ .arc = .{ .envelope = env(a, 61, null, .completed, "10-done", 50_000_000),
+        .stage = .done, .segment_index = 0, .segment_count = 1,
         .input_bytes = 128, .output_bytes = 64, .next_state = null } }); // null = loop stops
 
     // Final telemetry flush event — a synthetic meta-event marking shutdown

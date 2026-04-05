@@ -1,7 +1,7 @@
 //! core/event.zig
 //! The atomic unit of the telemetry spine.
 //!
-//! Every primitive invocation — hook, tool, mcp, provider, skill, subagent,
+//! Every primitive invocation — arc, tool, mcp, provider, skill, star,
 //! command, rule, plugin — emits one or more of these. The spine holds a ring
 //! buffer of Event values and knows nothing about their contents.
 //!
@@ -9,8 +9,17 @@
 //! carry the rich signal the visual layer needs — amplitude, frequency, envelope.
 //! Every variant embeds a common Envelope (id, parent_id, phase, timestamps).
 //!
-//! The audio-spectrum metaphor: each primitive kind is a frequency band.
-//! Each Event is one sample in that band. The spine is the ADC.
+//! Vocabulary:
+//!   Arc      — a stage pipeline. The loop traverses arcs. Each arc is composed
+//!              of segments (executables in arc/<stage>/).
+//!   Segment  — one executable within an arc. Segments chain as a pipeline.
+//!   Tick     — a progress heartbeat. Emitted periodically for long-running
+//!              primitives. Keeps the visual layer alive during sustained work.
+//!   Supernova — a high-significance completion. Provider responses, star deaths,
+//!              major arc completions. The visual treats these differently.
+//!   Star     — a subagent. A child organism with its own stellar cycle.
+//!
+//! Stellar Cycle (one loop turn): Accrete → Ignite → Supernova
 //!
 //! All []const u8 slices point into the session arena. Never free individually.
 
@@ -24,15 +33,18 @@ const std = @import("std");
 ///
 /// discovered → the primitive was found at boot (opening note).
 /// invoked    → execution begins. Sharp attack transient.
-/// progress   → heartbeat while in-flight. Emitted periodically.
+/// tick       → heartbeat while in-flight. Emitted periodically.
 ///              Prevents long-running primitives from going visually dark.
 ///              Mandatory for any primitive that can run longer than ~100ms.
-/// completed  → execution finishes. Begin decay curve.
+/// supernova  → high-significance completion. Provider responses, star deaths,
+///              major arc completions. The visual treats these as peak events.
+/// completed  → standard completion. Begin decay curve.
 /// errored    → something went wrong. Distinct visual signature.
 pub const Phase = enum {
     discovered,
     invoked,
-    progress,
+    tick,
+    supernova,
     completed,
     errored,
 };
@@ -99,28 +111,30 @@ pub const Envelope = struct {
 // Per-kind event structs
 // ---------------------------------------------------------------------------
 
-/// A hook pipeline stage firing.
+/// An arc traversal event.
 ///
-/// Hooks are executables in hooks.d/<stage>/ sorted by numeric prefix.
-/// They chain as a pipeline: each receives prev hook's stdout on stdin.
-/// The last hook in a stage emits next_state to drive the state machine.
+/// An Arc is a stage pipeline. Arcs live in arc/<stage>/ as executable
+/// segments sorted by numeric prefix (e.g. 10-assemble, 20-tools, 30-skills).
+/// Segments chain as a pipeline: each receives the previous segment's stdout
+/// on stdin. The last segment in the arc emits next_state to drive the
+/// state machine forward.
 ///
-/// Visualizer: the pipeline_position field lights up "N of M" bands.
-/// input_bytes / output_bytes = mass (particle density).
-/// next_state = the arrow — direction the state machine moves.
-pub const HookEvent = struct {
+/// Visualizer: segment_index lights up "N of M" bands in the arc's frequency.
+/// input_bytes / output_bytes = mass (particle density, visual weight).
+/// next_state = the arrow — direction the stellar cycle moves next.
+pub const ArcEvent = struct {
     envelope: Envelope,
     stage: Stage,
-    /// Numeric sort prefix of this hook (e.g. 10, 20, 50).
-    pipeline_index: u8,
-    /// Total hooks in this stage's pipeline.
-    pipeline_total: u8,
-    /// Bytes received on stdin.
+    /// Numeric sort prefix of this segment (e.g. 10, 20, 50).
+    segment_index: u8,
+    /// Total segments composing this arc.
+    segment_count: u8,
+    /// Bytes received on stdin from the previous segment (or loop context).
     input_bytes: u64,
-    /// Bytes written to stdout.
+    /// Bytes written to stdout (passed to next segment or returned to loop).
     output_bytes: u64,
-    /// The next_state value this hook emitted, if any.
-    /// null = hook did not set next_state (passthrough or terminal).
+    /// The next_state value the final segment emitted, if any.
+    /// null = arc did not declare a transition (gate closed — loop stops).
     /// Points into session arena.
     next_state: ?[]const u8,
 };
@@ -219,27 +233,32 @@ pub const SkillEvent = struct {
     injection_target: []const u8,
 };
 
-/// A subagent spawn or lifecycle event.
+/// A star lifecycle event.
 ///
-/// Subagents are child organisms. They have their own agent loop, their own spine.
+/// Stars are child organisms — subagents with their own stellar cycle and spine.
+/// Each star has a role in the factory (Vega, Cassiopeia, Sirius, Orion, etc.)
+/// or is an anonymous worker star.
+///
 /// depth = nesting level from the root session.
-/// turn_count increments with each progress event from the subagent's loop.
+/// cycle_count increments with each tick event from the star's stellar cycle.
 ///
-/// Visualizer: a child organism born (invoked), pulsing (progress), dying (completed).
+/// Visualizer: a star born (invoked), pulsing with ticks, dying (supernova or completed).
 /// depth = orbital distance from center. Deeper nesting = further ring.
-/// turn_count = how many heartbeats it has lived.
-pub const SubagentEvent = struct {
+/// cycle_count = how many stellar cycles it has lived — its age.
+pub const StarEvent = struct {
     envelope: Envelope,
-    /// Unique identifier for this subagent instance within the session.
+    /// Unique identifier for this star instance within the session.
     /// Points into session arena.
-    agent_id: []const u8,
-    /// Model the subagent is running (may differ from parent).
+    star_id: []const u8,
+    /// Role name (e.g. "vega", "cassiopeia", "sirius", "anonymous").
+    /// Points into session arena.
+    role: []const u8,
+    /// Model the star is running (may differ from parent).
     /// Points into session arena.
     model: []const u8,
-    /// Number of loop turns completed so far. Increments with each progress event.
-    turn_count: u32,
+    /// Number of stellar cycles completed so far. Increments with each tick.
+    cycle_count: u32,
     /// Nesting depth. 0 = spawned from the root session.
-    /// 1 = spawned from a subagent, etc.
     depth: u8,
 };
 
@@ -307,12 +326,12 @@ pub const PluginEvent = struct {
 ///       else => {},
 ///   }
 pub const Event = union(enum) {
-    hook: HookEvent,
+    arc: ArcEvent,
     tool: ToolEvent,
     mcp: McpEvent,
     provider: ProviderEvent,
     skill: SkillEvent,
-    subagent: SubagentEvent,
+    star: StarEvent,
     command: CommandEvent,
     rule: RuleEvent,
     plugin: PluginEvent,
@@ -355,8 +374,8 @@ pub const Event = union(enum) {
 // Tests
 // ---------------------------------------------------------------------------
 
-test "Event: hook variant round-trips through envelope()" {
-    const e = Event{ .hook = .{
+test "Event: arc variant round-trips through envelope()" {
+    const e = Event{ .arc = .{
         .envelope = .{
             .id = 1,
             .parent_id = null,
@@ -366,8 +385,8 @@ test "Event: hook variant round-trips through envelope()" {
             .name = "10-assemble",
         },
         .stage = .assemble,
-        .pipeline_index = 0,
-        .pipeline_total = 3,
+        .segment_index = 0,
+        .segment_count = 3,
         .input_bytes = 42,
         .output_bytes = 0,
         .next_state = null,
@@ -403,12 +422,12 @@ test "Event: all variants compile (size check)" {
     // If any field is ill-typed, this won't compile.
     _ = @sizeOf(Event);
     _ = @sizeOf(Envelope);
-    _ = @sizeOf(HookEvent);
+    _ = @sizeOf(ArcEvent);
     _ = @sizeOf(ToolEvent);
     _ = @sizeOf(McpEvent);
     _ = @sizeOf(ProviderEvent);
     _ = @sizeOf(SkillEvent);
-    _ = @sizeOf(SubagentEvent);
+    _ = @sizeOf(StarEvent);
     _ = @sizeOf(CommandEvent);
     _ = @sizeOf(RuleEvent);
     _ = @sizeOf(PluginEvent);

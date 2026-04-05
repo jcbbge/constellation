@@ -110,7 +110,7 @@ Non-optional. Always on. Nanosecond precision.
 
 Every event emitted:
 - Stage entry / exit
-- Hook invocation
+- Arc traversal
 - Tool fire
 - Provider call
 - Session metrics

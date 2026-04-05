@@ -23,7 +23,7 @@ const spine_mod = @import("spine.zig");
 const event_mod = @import("event.zig");
 const Event = event_mod.Event;
 const Envelope = event_mod.Envelope;
-const HookEvent = event_mod.HookEvent;
+const ArcEvent = event_mod.ArcEvent;
 const Stage = event_mod.Stage;
 const Phase = event_mod.Phase;
 
@@ -63,23 +63,23 @@ pub fn run(
     while (current_stage) |stage| {
         // Safety: prevent infinite loops
         if (iterations > config.max_turns * 3) {
-            emitHookEvent(spine, session, .errored, stage, "loop");
+            emitArc(spine, session, .errored, stage, "loop");
             return .max_turns_exceeded;
         }
         iterations += 1;
 
         // Emit: stage invoked
         const ts_start = spine_mod.timestamp();
-        log.debug("stage={s} iter={d}", .{ stageName(stage), iterations });
-        emitHookEvent(spine, session, .invoked, stage, stageName(stage));
+        log.debug("arc={s} iter={d}", .{ stageName(stage), iterations });
+        emitArc(spine, session, .invoked, stage, stageName(stage));
 
-        // Dispatch the hook pipeline for this stage.
+        // Traverse the arc for this stage.
         // Returns next_state and new context JSON.
-        const dispatch_result = dispatchStage(session, stage, context) catch {
-            log.err("dispatch failed: stage={s}", .{stageName(stage)});
-            emitHookEvent(spine, session, .errored, stage, stageName(stage));
+        const dispatch_result = traverseArc(session, stage, context) catch {
+            log.err("arc traversal failed: stage={s}", .{stageName(stage)});
+            emitArc(spine, session, .errored, stage, stageName(stage));
             // Mirror harness: on error, transition to .error stage.
-            // If already in error stage, stop.
+            // If already in error stage, gate closes.
             if (stage == .@"error") break;
             current_stage = .@"error";
             continue;
@@ -88,7 +88,7 @@ pub fn run(
         // Emit: stage completed with duration
         const ts_end = spine_mod.timestamp();
         const name_copy = session.allocator().dupe(u8, stageName(stage)) catch "";
-        spine.emit(.{ .hook = .{
+        spine.emit(.{ .arc = .{
             .envelope = .{
                 .id = spine.count,
                 .parent_id = null,
@@ -98,8 +98,8 @@ pub fn run(
                 .name = name_copy,
             },
             .stage = stage,
-            .pipeline_index = 0,
-            .pipeline_total = 0,
+            .segment_index = 0,
+            .segment_count = 0,
             .input_bytes = @as(u64, context.len),
             .output_bytes = @as(u64, dispatch_result.context.len),
             .next_state = null,
@@ -108,9 +108,9 @@ pub fn run(
         context = dispatch_result.context;
         current_stage = dispatch_result.next_stage;
         if (dispatch_result.next_stage) |next| {
-            log.debug("transition: {s} → {s}", .{ stageName(stage), stageName(next) });
+            log.debug("arc={s} → {s}", .{ stageName(stage), stageName(next) });
         } else {
-            log.debug("transition: {s} → (stop)", .{stageName(stage)});
+            log.debug("arc={s} → gate closed", .{stageName(stage)});
         }
     }
 
@@ -120,7 +120,7 @@ pub fn run(
 
 // --- Internal ---
 
-const DispatchResult = struct {
+const TraversalResult = struct {
     next_stage: ?Stage,
     context: []const u8,
 };
@@ -133,11 +133,11 @@ const DispatchResult = struct {
 /// implemented. Currently returns a pass-through with no next_state,
 /// which will stop the loop. This is intentional — the skeleton compiles
 /// and runs before hook wiring is added.
-fn dispatchStage(
+fn traverseArc(
     session: *Session,
     stage: Stage,
     context: []const u8,
-) error{OutOfMemory}!DispatchResult {
+) error{OutOfMemory}!TraversalResult {
     // TODO: walk HARNESS_SOURCES for hooks.d/<stage>/* executables
     // TODO: run them as a pipeline, feeding stdout → stdin
     // TODO: parse next_state from final JSON output
@@ -146,14 +146,14 @@ fn dispatchStage(
     // This keeps the skeleton functional end-to-end.
     const context_copy = try session.allocator().dupe(u8, context);
     _ = stage;
-    return DispatchResult{
+    return TraversalResult{
         .next_stage = null,
         .context = context_copy,
     };
 }
 
 /// Emit a hook event with no timing. Used for error signals and simple stage notifications.
-fn emitHookEvent(
+fn emitArc(
     sp: *Spine,
     session: *Session,
     phase: Phase,
@@ -161,7 +161,7 @@ fn emitHookEvent(
     name_str: []const u8,
 ) void {
     const name_copy = session.allocator().dupe(u8, name_str) catch "";
-    sp.emit(.{ .hook = .{
+    sp.emit(.{ .arc = .{
         .envelope = .{
             .id = sp.count,
             .parent_id = null,
@@ -171,8 +171,8 @@ fn emitHookEvent(
             .name = name_copy,
         },
         .stage = stage,
-        .pipeline_index = 0,
-        .pipeline_total = 0,
+        .segment_index = 0,
+        .segment_count = 0,
         .input_bytes = 0,
         .output_bytes = 0,
         .next_state = null,

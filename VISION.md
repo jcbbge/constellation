@@ -41,10 +41,10 @@ Constellation is not a tool. It is a **living organism**.
 
 The organism has:
 - **A nervous system** — the telemetry spine (always on, nanosecond precision)
-- **A heartbeat** — the agent loop (state machine, hook pipeline)
+- **A heartbeat** — the agent loop (state machine, arc pipeline)
 - **A metabolism** — primitive dispatch (hooks, tools, MCPs, providers)
 - **Memory** — session arena, pheromone trails, stigmergic traces
-- **Children** — subagents, each with their own pulse
+- **Children** — stars, each with their own pulse
 - **A lifespan** — boot to shutdown, one breath
 
 ---
@@ -94,7 +94,7 @@ RESOLUTION      — done, session collapses
 | Signal | Interpretation |
 |--------|---------------|
 | Rapid error cascades + retries | Frustration loop |
-| Fast tight hook cycles, minimal errors | Flow state |
+| Fast tight arc cycles, minimal errors | Flow state |
 | Long idle gaps between tool calls | Contemplation or confusion |
 | Rapid context-switching between stages | Flailing |
 | Single deep tool chain, clean resolution | Mastery |
@@ -130,7 +130,7 @@ A musical key is established at session start (derived from session ID or contex
 - Tool call → distinct note within the key (each tool kind has its own timbre)
 - Error → dissonant chord that resolves when fixed
 - Completion → satisfying resolution chord
-- Subagent spawn → new harmonic layer enters (child organism's voice)
+- Star spawn → new harmonic layer enters (child organism's voice)
 
 The experience: **you are dropped into a video game**. Not a simulation. Not a dashboard. A world you inhabit. Seeds sprouting, growing, fruiting. You said it exactly: "nobody wants to be that technical — they just want to say here's my idea, bring it to life."
 
@@ -189,7 +189,7 @@ Individual sessions leave traces. Traces accumulate into **desire lines**.
 Ants coordinate without talking — they leave pheromone trails that shape colony behavior. When many agents walk the same path repeatedly, the path becomes worn. The desire line is visible.
 
 For Constellation:
-- Which hook pipelines fire together most often → they want to be a plugin
+- Which arc pipelines fire together most often → they want to be a plugin
 - Which tool combinations always appear in sequence → they want to be a composite primitive
 - Which stage transitions fail repeatedly → they want a dedicated error handler
 - Which session shapes appear repeatedly → they are archetypal patterns
@@ -204,10 +204,10 @@ This is how the system evolves: **it watches itself run and learns what it is**.
 
 The codebase can **classify its own behavior**.
 
-The sigil-processing primitive filter (hooks, tools, skills, MCPs, subagents, etc.) can be applied to the live telemetry stream:
+The sigil-processing primitive filter (hooks, tools, skills, MCPs, stars, etc.) can be applied to the live telemetry stream:
 
 - "This MCP call pattern fires in every session → it wants to be a cached tool"
-- "This hook chain always runs together → it wants to be a plugin"
+- "This arc segments always runs together → it wants to be a plugin"
 - "This error pattern recurs → it wants a dedicated recovery primitive"
 
 The system proposes its own evolution. It identifies:
@@ -241,12 +241,12 @@ When asked about system health, the Concierge can cast the seven lots against it
 | Gradient Coupling | How many active pipelines, how much work in flight |
 | Structural Compatibility | Are primitives composing cleanly or fighting each other |
 | Niche Construction | Are repeated patterns being promoted to primitives |
-| Circulation | Is information flowing through pipelines or pooling (stuck hooks) |
+| Circulation | Is information flowing through pipelines or pooling (stalled arcs) |
 | Integration | How densely connected are primitives across sources |
-| Path Sensitivity | Is this the right moment to dispatch a subagent, or premature |
+| Path Sensitivity | Is this the right moment to dispatch a star, or premature |
 
 The Oracle doesn't dump metrics. It gives a **reading**.
-"The Circulation lot landed reversed. Information is entering the receive stage but not completing. Your hooks.d/receive/ pipeline has a sustain without a decay."
+"The Circulation lot landed reversed. Information is entering the receive stage but not completing. Your arc/receive/ pipeline has a sustain without a decay."
 
 ---
 
@@ -280,7 +280,7 @@ Per-kind richness:
 - MCP: server, method, latency_ms, tokens_in, tokens_out
 - Provider: model, prompt_tokens, completion_tokens, stream_chunks, ttfb_ms, stop_reason
 - Skill: skill_name, content_bytes, injection_target
-- Subagent: agent_id, model, turn_count, depth
+- Star: agent_id, model, turn_count, depth
 - Keystroke: velocity (wpm), pause_duration (future — optional hardware tap)
 
 Boot and shutdown are **first-class events**. The organism's birth and death are visible.
@@ -309,7 +309,7 @@ These cannot be violated without breaking the system:
 1. **Rewrite `event.zig`** — tagged union, Envelope, per-kind structs, Phase extended with `progress`
 2. **Update `spine.zig`** — ring buffer unchanged, just holds `Event` union now
 3. **Update `discovery.zig`** — emit `discovered` events at boot; the opening note
-4. **Implement `dispatchStage()`** — real hook execution, real pipeline, real `next_state`
+4. **Implement `dispatchStage()`** — real arc traversal, real pipeline, real `next_state`
 5. **Add `progress` heartbeat** — long-running primitives must pulse
 6. **Skin prototype 1** — Constellation (night sky), basic Three.js or terminal
 7. **Skin prototype 2** — Adliyye Codex (prior art, most developed visual direction)

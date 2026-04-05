@@ -111,7 +111,7 @@ errored     — something went wrong. Different visual signature than completed.
 
 `progress` events are what prevent long-running primitives from going dark.
 A tool running for 3 seconds should **pulse**, not disappear.
-A provider streaming tokens should emit a progress event per chunk.
+A provider streaming tokens should emit a tick event per chunk.
 
 ### Per-Kind Richness
 
@@ -139,7 +139,7 @@ Provider:
 Skill:
   skill_name, content_bytes, injection_target (which context window)
 
-Subagent:
+Star:
   agent_id, model, turn_count, depth (nesting level from parent),
   spawned_by (hook or tool that spawned it)
 
@@ -161,7 +161,7 @@ Plugin:
 | `input_bytes` / `output_bytes` | Mass. Visual weight. Particle count. |
 | `latency_ms` / `ttfb_ms` | Beat delay. The gap between note and resonance. |
 | `stream_chunks` | Each chunk = one particle emitted. Token-by-token visible. |
-| `turn_count` | Pulse count for a subagent — how many heartbeats it has lived |
+| `turn_count` | Pulse count for a star — how many heartbeats it has lived |
 | `depth` | Orbital distance from center — deeper nesting = further ring |
 | `next_state` | Arrow. Direction. The state machine made visible. |
 | `stop_reason` | Why the music stopped. Different visual for `end` vs `tool_calls` vs `error`. |
@@ -242,7 +242,7 @@ The audio visualizer was the unlock. But the signal is richer than audio.
 1. **Rewrite `event.zig`** — tagged union with Envelope + per-kind structs + Phase enum extended
 2. **Update `spine.zig`** — ring buffer of `Event` (union), no changes to storage logic
 3. **Update `loop.zig`** — emit Hook events with all fields; thread `io` context for dispatch
-4. **Implement `dispatchStage()`** — real hook execution, real pipeline, real `next_state`
+4. **Implement `dispatchStage()`** — real arc traversal, real pipeline, real `next_state`
 5. **Add `discovery.zig` boot events** — emit `discovered` for every primitive at session start
 6. **Add `progress` emission** — heartbeat for long-running primitives
 7. **Add Tool events** — when hooks invoke tools, the spine sees it
