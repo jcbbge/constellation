@@ -40,11 +40,12 @@ pub fn main(init: std.process.Init) !void {
     var i: usize = 0;
     while (i < n) : (i += 1) {
         const e = events[i];
-        try writer.print("  [{s}] {s} {s} ({d}ns)\n", .{
-            @tagName(e.stage),
-            @tagName(e.phase),
-            e.name,
-            e.duration_ns(),
+        const env = e.envelope();
+        try writer.print("  [id={d}] {s} phase={s} dur={d}ns\n", .{
+            env.id,
+            env.name,
+            @tagName(env.phase),
+            env.duration_ns,
         });
     }
 

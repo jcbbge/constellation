@@ -19,10 +19,12 @@ const std = @import("std");
 const Session = @import("session.zig").Session;
 const Spine = @import("spine.zig").Spine;
 const spine_mod = @import("spine.zig");
-const Event = @import("event.zig").Event;
-const Stage = @import("event.zig").Stage;
-const Phase = @import("event.zig").Phase;
-const PrimitiveKind = @import("event.zig").PrimitiveKind;
+const event_mod = @import("event.zig");
+const Event = event_mod.Event;
+const Envelope = event_mod.Envelope;
+const HookEvent = event_mod.HookEvent;
+const Stage = event_mod.Stage;
+const Phase = event_mod.Phase;
 
 pub const LoopConfig = struct {
     max_turns: usize = 100,
@@ -58,19 +60,19 @@ pub fn run(
     while (current_stage) |stage| {
         // Safety: prevent infinite loops
         if (iterations > config.max_turns * 3) {
-            emitEvent(spine, session, .hook, .errored, stage, "loop");
+            emitHookEvent(spine, session, .errored, stage, "loop");
             return .max_turns_exceeded;
         }
         iterations += 1;
 
         // Emit: stage invoked
         const ts_start = spine_mod.timestamp();
-        emitEvent(spine, session, .hook, .invoked, stage, stageName(stage));
+        emitHookEvent(spine, session, .invoked, stage, stageName(stage));
 
         // Dispatch the hook pipeline for this stage.
         // Returns next_state and new context JSON.
         const dispatch_result = dispatchStage(session, stage, context) catch {
-            emitEvent(spine, session, .hook, .errored, stage, stageName(stage));
+            emitHookEvent(spine, session, .errored, stage, stageName(stage));
             // Mirror harness: on error, transition to .error stage.
             // If already in error stage, stop.
             if (stage == .@"error") break;
@@ -80,14 +82,23 @@ pub fn run(
 
         // Emit: stage completed with duration
         const ts_end = spine_mod.timestamp();
-        spine.emit(Event{
-            .kind = .hook,
-            .phase = .completed,
+        const name_copy = session.allocator().dupe(u8, stageName(stage)) catch "";
+        spine.emit(.{ .hook = .{
+            .envelope = .{
+                .id = spine.count,
+                .parent_id = null,
+                .phase = .completed,
+                .ts = ts_end,
+                .duration_ns = ts_end - ts_start,
+                .name = name_copy,
+            },
             .stage = stage,
-            .name = stageName(stage),
-            .ts_start = ts_start,
-            .ts_end = ts_end,
-        });
+            .pipeline_index = 0,
+            .pipeline_total = 0,
+            .input_bytes = @as(u64, context.len),
+            .output_bytes = @as(u64, dispatch_result.context.len),
+            .next_state = null,
+        } });
 
         context = dispatch_result.context;
         current_stage = dispatch_result.next_stage;
@@ -130,25 +141,31 @@ fn dispatchStage(
     };
 }
 
-/// Emit a simple event (no timing). Used for error/discovery signals.
-fn emitEvent(
+/// Emit a hook event with no timing. Used for error signals and simple stage notifications.
+fn emitHookEvent(
     sp: *Spine,
     session: *Session,
-    kind: PrimitiveKind,
     phase: Phase,
     stage: Stage,
     name_str: []const u8,
 ) void {
-    // Best-effort dupe into arena — if OOM, use empty string
     const name_copy = session.allocator().dupe(u8, name_str) catch "";
-    sp.emit(Event{
-        .kind = kind,
-        .phase = phase,
+    sp.emit(.{ .hook = .{
+        .envelope = .{
+            .id = sp.count,
+            .parent_id = null,
+            .phase = phase,
+            .ts = spine_mod.timestamp(),
+            .duration_ns = 0,
+            .name = name_copy,
+        },
         .stage = stage,
-        .name = name_copy,
-        .ts_start = spine_mod.timestamp(),
-        .ts_end = 0,
-    });
+        .pipeline_index = 0,
+        .pipeline_total = 0,
+        .input_bytes = 0,
+        .output_bytes = 0,
+        .next_state = null,
+    } });
 }
 
 /// String name for a stage — used in event emission.
