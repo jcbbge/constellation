@@ -1,91 +1,89 @@
 # Session Handoff
-Date: 2026-04-05
+Date: 2026-04-06
 Branch: main
-Commit: 5fd2b00
+Commit: 779bced
 
 ## Completed This Session
 
-### Boot Sequence — Fully Wired
-- `session.zig`: `std.Io` added as the session's sensory substrate. Owned by Session, set once from `main(init.io)`. All filesystem and process ops route through `session.io`.
-- `discovery.zig`: `accrete()` implemented with absolute per-beat observability. `ac:` prefix on source boundary events. Every primitive emits `discovered` to the spine. Handles tools, skills, commands, providers, stars, arc segments, registry.json MCPs.
-- `loop.zig`: `traverseArc()` runs real segment pipelines. Discovers executables from HARNESS_SOURCES, sorts by numeric prefix, chains stdin→stdout via `std.process.spawn`, parses `next_state` from JSON. Gate stub at dispatch boundary (always `.allow`, FLAG comment, architecture open). `emitTick()` before each arc.
-- `event.zig`: `ArcEvent` gains `exit_code` — process health signal. Segment completed events carry real `duration_ns`.
-- Test run confirmed: discovery pulse → arc invoked → segment pipeline → gate closed. All 12 spine events nominal.
+### UI Layer Design Canon (Three-way collaboration: Josh + Claude + Grok)
+- `PRD-constellation-ui-SYNTHESIS.md` v1.3 — living blueprint, all 13 open questions closed
+  - Fractal scaling canonized: Zig harness = soil, single agent = plant, fleet = garden, Adliyye Codex = how you read the garden
+  - Skin/Theme architecture formalized: skins are independent rendering worlds (each designed for itself), themes are surface treatment within a skin
+  - Adliyye Codex fully specified: 5 views, calligraphic hierarchy, border ornament grammar, inscription choreography, Phoropter refold, Sprout Mechanic mapped to EnrichedEvent fields, AX Layer (Human/Agent mode = marginalia density toggle)
+  - EnrichedEvent schema ratified: includes schema_version (explicit), narrative_arc_tension (distinct from arc_phase), tile_seed, feature_vector, pane_contained/pane_anchor
+  - 15 hard lines including: each skin designed for itself (#15), skin harness must include replay mode (#14)
+  - Phase 0 fully unblocked: spine finalization → analytics layer → skin harness with replay mode
 
-### 0.16-dev API notes (encoded in code)
-- `std.ArrayList(T)` is unmanaged `Aligned(T)` — `.empty` init, `alloc` passed per-call
-- `std.posix.getenv` removed — `std.c.getenv` is the path
-- `std.Io.Dir.openFile(io, path, opts)` confirmed in vtable
+### Orchestration Blueprint
+- `ORCHESTRATOR.md` v1.0 — Constellation orchestration layer
+  - Four Houses (Dawn/Meridian/Descent/Night), Six Stars (Concierge/Vega/Polaris/Cassiopeia/Orion/Sirius/Aldebaran)
+  - Isolation wall structural: Sirius never sees tests, Orion never sees code, enforced at subprocess spawn time
+  - Aldebaran: runs tests, emits report ONLY — no diagnosis, no routing
+  - Polaris: sole arbiter of all failures including test failures — routes bad test → Orion, bad impl → Sirius, pre-existing bug → human
+  - Nebula = file-system directory per trajectory (crash-resilient, git-committable, human-readable)
+  - Orchestration spine: 7 primitives (Trajectory, House, Star, Pheromone, Gate, Orbit, Conjunction) mirroring harness discipline
+  - Cross-level enrichment: harness events tagged with STAR_ID, join on star_id in analytics layer
+  - Fractal: both spines feed same analytics layer, same visual layer reads both, zoom from house-level to hook-level without switching sources
+  - constellation.toml: maps stars to providers/models — provider agnosticism permanent
 
----
+### Orchestration Research
+- `RESEARCH-orchestration-layer.md` — Jido/Elixir assessed, decision parked
+  - Jido is real (agentjido/jido, 405 stars, pre-v1.1), gives agent primitives not full orchestration
+  - Decision: build orchestration in Zig, same patterns as harness — minimal, opinionated, clean
+  - Zig integration: Port-based subprocess if Elixir layer ever added; not needed now
+  - Revisit when Zig harness Phase 0–2 gates are closed
 
-## In-Flight Work (Next Session Priority)
+### Meta: Triumvirate Workflow Proven
+- First successful production run of Josh + Claude + Grok multi-model collaboration via structured artifact handoff
+- Claude produces architectural PRD → Grok produces complementary PRD → Claude synthesizes → Grok responds → Claude updates → iterate
+- The workflow works. The friction is the copy-paste bridge. That friction is manageable for design sessions.
 
-### 1. Additional data points — partially discussed, NOT yet implemented
+## Architecture Clarity Reached
 
-These were identified and agreed upon but not written:
+**The fractal is complete:**
+- Level 1 (Zig Harness): one agent's primitives, spine, arc pipeline
+- Level 2 (Single Agent): a fractal instance of the harness
+- Level 3 (Orchestrated Fleet): multiple agents through four houses — what ORCHESTRATOR.md builds
+- Adliyye Codex: the visual reporting layer for Level 3
 
-| Data point | Where | What |
-|---|---|---|
-| Accretion source `duration_ns` | `discovery.zig` emitAccretionMarker | `ac:` completed events have `duration_ns=0` — thread the start timestamp |
-| Arc iteration count | `loop.zig` arc completed event | Surface `iterations` from the state machine loop |
-| `context_delta_bytes: i64` | `ArcEvent` | `output_bytes - input_bytes` — negative = compressing, positive = expanding. This is the narrative arc signal. |
-| Source index | `ArcEvent` | Which source (position in HARNESS_SOURCES) a segment came from |
-| Spawn latency | `runSegment()` | Time from spawn to first output byte. FLAG comment exists. |
-| Output hash | `traverseArc()` | Hash of segment stdout — stale/broken segment detection. FLAG comment exists. |
+**The spine discipline is consistent at both levels:**
+- Harness: hook, tool, MCP, provider, skill, star, arc events
+- Orchestrator: trajectory, house, star, pheromone, gate, orbit, conjunction events
+- Analytics layer enriches both streams together
+- Visual layer reads the combined enriched stream — same skin, both levels
 
-### 2. The Context Pane — full design brainstorm (DO NOT IMPLEMENT, document and design only)
+## Current State
 
-This is the major concept that emerged. Capture and design next session before touching code.
-
-**Two distinct things:**
-
-**A) The Full Context Window**
-- Industry standard. Append-only. Turn-by-turn. Grows until compaction.
-- Every word ever said. Read-only historical artifact. The reel.
-- Spine event: `ContextWindowEvent` — records each append. Contributor kind (user / agent / tool / arc / skill), bytes added, running total, turn index.
-
-**B) The Context Pane** (Josh's invention — novel, distinct from anything in the industry)
-- Not a summary. Not a compressed view. A **continuously-maintained quantum collapse** of the full window.
-- Can pull from anywhere on the reel — a phrase from turn 1, a word from turn 47, arc output from three sessions ago.
-- Compositionally intentional: assembles what *matters* at any moment, not what happened in order.
-- Signal-driven + user-curated: phrases that resonated stay. Load-bearing things are pinned by the user. Everything else is available to collapse.
-- The microfiche metaphor: the reel is the full context. The aperture (the pane) shows a collage pulled from across the entire reel — not just the current position.
-- Always 200k (or configured `PANE_SIZE_BYTES`). This is a Constellation-level constraint, independent of any model's context limit.
-- The pane is **not** managing the model's context ceiling — that's a provider concern. The pane is managing *what the organism chooses to hold in focus*.
-
-**Two modes identified:**
-- **Simple mode (default)**: recent turns at full fidelity + summarized older turns + summarized arc outputs. RTK-style compression on the older material.
-- **Mosaic mode (enhanced)**: stained glass construction. Each shard is individually curated. Signal-driven selection from across the full reel. User can pin specific phrases, sentences, concepts. The pane reshapes continuously as conversation evolves.
-
-**RTK context**: RTK (Rust Token Killer) is a CLI proxy that compresses command outputs 60-90% before they hit the context. It is a *tool* Josh uses — not the pane concept itself. The pane is an abstraction layer above RTK's approach. RTK operates at the output level. The pane operates at the context architecture level.
-
-**The industry gap Josh identified**: No one treats the context window as a rolling aperture. Everyone treats it as a pile that grows until it explodes. The pane is the elegant solution: a fixed-size, continuously-maintained, semantically-curated view that makes the pile traversable and manageable without ever losing the full reel.
-
-**Spine events for the pane:**
-- `ContextWindowEvent` — every turn append (passive, records the reel growing)
-- `PaneEvent` — every recomposition (active, records what the pane now contains and why)
-- `PanePinEvent` — user-intentional marker ("keep this, this is load-bearing")
-
-**Open design questions for next session:**
-1. Is pane recomposition triggered after every turn, on a threshold, or both?
-2. Is pane collapse blocking (next arc waits) or async (arc fires, pane catches up)?
-3. What is the RTK integration point? Does Constellation pipe tool outputs through RTK before they hit the context window? Or does the pane layer apply its own compression?
-4. How does the pane interact with arc outputs specifically? Arc outputs are structured JSON — can we preserve structure through pane compression?
-5. `PANE_SIZE_BYTES` — named constant in `loop.zig` or `LoopConfig`? Lean: named constant, one FLAG.
-6. Does the pane have its own spine event kind (`PaneEvent`) or does it reuse `ContextWindowEvent` with a different contributor field?
-
-**North star**: 10X developer experience, 10X user experience, 10X agent experience. The user should never have to think about context. The organism manages it. The pane is invisible until it matters — and when it matters, the Concierge narrates it.
-
----
-
-## Next Session Start
-
-1. Open design session on the Context Pane — no code yet. Document the architecture, settle the open questions, write a `PANE.md` alongside `PROGRAM.md`.
-2. Then: implement the missing data points listed above (accretion duration, iteration count, context_delta_bytes, source index).
-3. After that: `ContextWindowEvent` in `event.zig` — the passive measurement layer. The pane itself comes later.
-
-## Git State
 - Branch: main
-- All changes committed. Clean working tree.
-- Last commit: `5fd2b00 spine: boot sequence wired — accrete, traverse, tick, gate stub`
+- All workspace changes committed (779bced)
+- Zig harness code: unchanged since last session (5fd2b00 — boot sequence wired)
+- Working tree: clean
+
+## Next Session Focus
+
+**Return to Zig harness implementation.** Phase 0 of the UI layer is unblocked but requires a builder. The immediate implementation priority is the harness itself:
+
+1. **Missing data points** (from previous handoff, not yet implemented):
+   - Accretion source `duration_ns` in `discovery.zig`
+   - Arc iteration count in `loop.zig`
+   - `context_delta_bytes: i64` in `ArcEvent`
+   - Source index in `ArcEvent`
+   - Spawn latency in `runSegment()`
+   - Output hash in `traverseArc()`
+
+2. **Context Pane design** — write `PANE.md`, settle the open design questions, then implement `ContextWindowEvent` in `event.zig`
+
+3. **UI Phase 0** (parallel or following):
+   - Analytics layer implementation against EnrichedEvent schema (Appendix B of SYNTHESIS)
+   - Skin harness with replay mode
+
+## Documents Worth Knowing
+
+| File | Status | Purpose |
+|---|---|---|
+| `workspace/PRD-constellation-ui-SYNTHESIS.md` | v1.3, canonical | Hand to any UI/visual builder |
+| `workspace/ORCHESTRATOR.md` | v1.0, canonical | Hand to any orchestration builder |
+| `workspace/RESEARCH-orchestration-layer.md` | Parked | Jido assessment — revisit at orchestration scope |
+| `VISION.md` | Canonical | Organism model, skin system, prior art |
+| `PROGRAM.md` | Canonical | Soul, core loop, never-stop constraints |
+| `TELEMETRY.md` | Canonical | Spine event model |
