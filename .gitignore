@@ -1,2 +1,18 @@
 .zig-cache/
 zig-out/
+
+# IDE / editor local config
+.vscode/
+.zed/
+.idea/
+*.swp
+*.swo
+
+# Local environment
+.env
+.env.*
+*.local
+
+# OS
+.DS_Store
+Thumbs.db

@@ -24,11 +24,13 @@ const log = std.log.scoped(.session);
 pub const Session = struct {
     id: []const u8,
     arena: std.heap.ArenaAllocator,
+    /// Monotonic session start timestamp in nanoseconds.
+    /// Used by telemetry envelope.session_elapsed_ns calculations.
+    start_ts: u64,
     /// The Io substrate for this stellar cycle.
     /// All filesystem ops (openDir, iterate, process.Child) route through here.
     /// Set once at init from std.process.Init.io. Never changes mid-session.
     io: std.Io,
-
     /// Initialize a session with a given ID and Io substrate.
     /// The ID string is duped into the arena — the caller does not need
     /// to keep the original alive.
@@ -40,6 +42,7 @@ pub const Session = struct {
         return Session{
             .id = id_copy,
             .arena = arena,
+            .start_ts = timestampNs(),
             .io = io,
         };
     }
@@ -58,3 +61,10 @@ pub const Session = struct {
         self.arena.deinit();
     }
 };
+
+fn timestampNs() u64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC, &ts);
+    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 +
+        @as(u64, @intCast(ts.nsec));
+}

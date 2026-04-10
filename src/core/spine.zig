@@ -11,14 +11,26 @@
 //! slots themselves, allocated once at init from the provided allocator.
 
 const std = @import("std");
-const Event = @import("event.zig").Event;
+const event_mod = @import("event.zig");
+const Event = event_mod.Event;
+const BehavioralSignature = event_mod.BehavioralSignature;
+const SpineError = event_mod.SpineError;
 const Allocator = std.mem.Allocator;
+const KindTag = std.meta.Tag(Event);
 
 const log = std.log.scoped(.spine);
 
 /// Default ring buffer capacity.
 /// 4096 events * ~64 bytes each = ~256KB. Fits in L2 cache.
 pub const DEFAULT_CAPACITY: usize = 4096;
+
+const QueryError = SpineError || Allocator.Error;
+
+const FLOW_WINDOW: usize = 5;
+const FRUSTRATION_WINDOW: usize = 10;
+const FLOW_MAX_AVG_DURATION_NS: u64 = 1_000_000_000;
+const CONTEMPLATION_IDLE_NS: u64 = 30_000_000_000;
+const MASTERY_MIN_SEGMENTS: u8 = 8;
 
 pub const Spine = struct {
     buffer: []Event,
@@ -62,21 +74,219 @@ pub const Spine = struct {
         self.count += 1;
     }
 
-    /// Read the N most recent events into the provided slice.
-    /// Returns the number of events actually written to out.
-    /// The visual layer calls this on its render tick.
-    pub fn recent(self: *const Spine, out: []Event) usize {
-        const available = @min(self.count, self.capacity);
-        const n = @min(available, out.len);
+    fn availableEvents(self: *const Spine) usize {
+        if (self.capacity == 0) return 0;
+        return @min(self.count, self.capacity);
+    }
+
+    fn oldestIndex(self: *const Spine) usize {
+        if (self.capacity == 0) return 0;
+        return if (self.count >= self.capacity) self.head else 0;
+    }
+
+    /// Return up to `limit` most recent events of a given kind, newest-first.
+    /// Caller owns the returned slice and must free it with `allocator.free`.
+    pub fn recent(self: *const Spine, allocator: Allocator, kind: KindTag, limit: usize) QueryError![]Event {
+        const available = self.availableEvents();
+        if (available == 0 or limit == 0) return allocator.alloc(Event, 0);
+
+        var matched: usize = 0;
+        var i: usize = 0;
+        while (i < available and matched < limit) : (i += 1) {
+            const idx = (self.head + self.capacity - 1 - i) % self.capacity;
+            const ev = self.buffer[idx];
+            if (std.meta.activeTag(ev) == kind) {
+                matched += 1;
+            }
+        }
+
+        var out = try allocator.alloc(Event, matched);
+        if (matched == 0) return out;
+
+        var write_idx: usize = 0;
+        i = 0;
+        while (i < available and write_idx < matched) : (i += 1) {
+            const idx = (self.head + self.capacity - 1 - i) % self.capacity;
+            const ev = self.buffer[idx];
+            if (std.meta.activeTag(ev) == kind) {
+                out[write_idx] = ev;
+                write_idx += 1;
+            }
+        }
+
+        return out;
+    }
+
+    /// Return all events where event.id > after_id, chronological order.
+    /// Caller owns the returned slice and must free it with `allocator.free`.
+    pub fn since(self: *const Spine, allocator: Allocator, after_id: u64) QueryError![]Event {
+        const available = self.availableEvents();
+        if (available == 0) return allocator.alloc(Event, 0);
+
+        const oldest = self.oldestIndex();
+
+        var matched: usize = 0;
+        var i: usize = 0;
+        while (i < available) : (i += 1) {
+            const idx = (oldest + i) % self.capacity;
+            const ev = self.buffer[idx];
+            if (ev.envelope().id > after_id) {
+                matched += 1;
+            }
+        }
+
+        var out = try allocator.alloc(Event, matched);
+        if (matched == 0) return out;
+
+        var write_idx: usize = 0;
+        i = 0;
+        while (i < available) : (i += 1) {
+            const idx = (oldest + i) % self.capacity;
+            const ev = self.buffer[idx];
+            if (ev.envelope().id > after_id) {
+                out[write_idx] = ev;
+                write_idx += 1;
+            }
+        }
+
+        return out;
+    }
+
+    /// Return the root event and direct children where:
+    /// - envelope.id == root_id OR
+    /// - envelope.parent_id == root_id
+    /// in chronological order.
+    /// Caller owns the returned slice and must free it with `allocator.free`.
+    pub fn tree(self: *const Spine, allocator: Allocator, root_id: u64) QueryError![]Event {
+        const available = self.availableEvents();
+        if (available == 0) return allocator.alloc(Event, 0);
+
+        const oldest = self.oldestIndex();
+
+        var matched: usize = 0;
+        var i: usize = 0;
+        while (i < available) : (i += 1) {
+            const idx = (oldest + i) % self.capacity;
+            const env = self.buffer[idx].envelope();
+            const is_direct_child = if (env.parent_id) |pid| pid == root_id else false;
+            if (env.id == root_id or is_direct_child) {
+                matched += 1;
+            }
+        }
+
+        var out = try allocator.alloc(Event, matched);
+        if (matched == 0) return out;
+
+        var write_idx: usize = 0;
+        i = 0;
+        while (i < available) : (i += 1) {
+            const idx = (oldest + i) % self.capacity;
+            const ev = self.buffer[idx];
+            const env = ev.envelope();
+            const is_direct_child = if (env.parent_id) |pid| pid == root_id else false;
+            if (env.id == root_id or is_direct_child) {
+                out[write_idx] = ev;
+                write_idx += 1;
+            }
+        }
+
+        return out;
+    }
+
+    /// Compute the current BehavioralSignature from recent arc events.
+    /// No allocation.
+    pub fn narrative(self: *const Spine) BehavioralSignature {
+        const available = self.availableEvents();
+        if (available == 0) return .normal;
+
+        var frustration_errors: usize = 0;
+
+        var flow_seen: usize = 0;
+        var flow_all_completed = true;
+        var flow_duration_sum: u128 = 0;
+
+        var last_completed_ts: ?u64 = null;
+        var last_arc: ?event_mod.ArcEvent = null;
+
+        var arcs_seen: usize = 0;
+        var i: usize = 0;
+        while (i < available and arcs_seen < FRUSTRATION_WINDOW) : (i += 1) {
+            const idx = (self.head + self.capacity - 1 - i) % self.capacity;
+            const ev = self.buffer[idx];
+            if (ev != .arc) continue;
+
+            const arc = ev.arc;
+            if (arcs_seen == 0) {
+                last_arc = arc;
+            }
+
+            if (last_completed_ts == null and arc.envelope.phase == .completed) {
+                last_completed_ts = arc.envelope.ts;
+            }
+
+            if (arc.envelope.phase == .errored) {
+                frustration_errors += 1;
+            }
+
+            if (flow_seen < FLOW_WINDOW) {
+                flow_seen += 1;
+                flow_duration_sum += arc.envelope.duration_ns;
+                if (arc.envelope.phase != .completed) {
+                    flow_all_completed = false;
+                }
+            }
+
+            arcs_seen += 1;
+        }
+
+        if (frustration_errors >= 3) {
+            return .frustration;
+        }
+
+        if (last_arc) |arc| {
+            const mastered = arc.envelope.phase == .completed and
+                arc.segment_count >= MASTERY_MIN_SEGMENTS and
+                arc.error_context == null and
+                arc.exit_code == 0;
+            if (mastered) {
+                return .mastery;
+            }
+        }
+
+        if (flow_seen == FLOW_WINDOW and flow_all_completed) {
+            const avg_duration = flow_duration_sum / FLOW_WINDOW;
+            if (avg_duration <= FLOW_MAX_AVG_DURATION_NS) {
+                return .flow;
+            }
+        }
+
+        if (last_completed_ts) |ts| {
+            const now = timestamp();
+            if (now > ts and (now - ts) > CONTEMPLATION_IDLE_NS) {
+                return .contemplation;
+            }
+        }
+
+        return .normal;
+    }
+
+    /// Count errored-phase events in the last `last_n` events, newest backwards.
+    /// No allocation.
+    pub fn errorCount(self: *const Spine, last_n: usize) usize {
+        const available = self.availableEvents();
+        const n = @min(available, last_n);
         if (n == 0) return 0;
 
-        // Walk backwards from head
+        var count_errored: usize = 0;
         var i: usize = 0;
         while (i < n) : (i += 1) {
             const idx = (self.head + self.capacity - 1 - i) % self.capacity;
-            out[i] = self.buffer[idx];
+            if (self.buffer[idx].envelope().phase == .errored) {
+                count_errored += 1;
+            }
         }
-        return n;
+
+        return count_errored;
     }
 };
 

@@ -264,3 +264,128 @@ Key phrases to carry forward:
 - "Winamp skins: same signal, different rendering philosophy"
 - "Boot and shutdown are first-class events — the organism's birth and death are visible"
 - "If it isn't in the spine, it doesn't exist"
+
+---
+
+## SESSION REVELATIONS — April 2026
+
+*Captured from fresh-eyes review + systems thinking analysis. Incorporated into architecture.*
+
+### 1. Proprioception Layer (New — Spine Read Interface)
+
+The spine is currently write-optimized. A living organism has proprioception — it reads its own state.
+`spine.query()` must be designed as carefully as the emit interface.
+
+Required methods:
+- `recent(kind, limit)` — last N events of a given kind
+- `tree(root_id)` — reconstruct full call tree from any event
+- `narrative()` — current behavioral signature (flow / frustration / contemplation / mastery)
+- `since(event_id)` — all events after a given id
+
+Without this, the error stage runs blind forever.
+
+### 2. Behavioral Signatures (New Field on Arc/Star Events)
+
+The organism can be in identifiable states readable from the event stream:
+
+| Signature | Pattern |
+|-----------|---------|
+| `flow` | Fast, tight arcs. Low error rate. |
+| `frustration` | Same error 3+ times. Escalation warranted. |
+| `contemplation` | Long idle gaps between arcs. |
+| `mastery` | Single deep call chain. High segment count, low errors. |
+
+Add `behavioral_signature` field to Arc and Star event kinds.
+Computed at arc completion from spine history — not emitted raw.
+
+### 3. session_elapsed_ns — The Hamming Constraint
+
+**Add to the Envelope. One field. Maximum leverage.**
+
+```zig
+pub const Envelope = struct {
+    id: u64,
+    parent_id: ?u64,
+    phase: Phase,
+    ts: u64,              // CLOCK_MONOTONIC absolute
+    duration_ns: u64,
+    session_elapsed_ns: u64,  // ← NEW: ns since session.start
+    name: []const u8,
+};
+```
+
+Enables: agent urgency awareness, session duration in visual layer,
+narrative arc timing, replay fidelity.
+
+### 4. Error Metabolism (Not Error Handling)
+
+The error stage must not run blind. It receives:
+- `failed_event_id` — the event that triggered it
+- `error_history` — from `spine.query(kind: .errored, limit: 10)`
+
+Decision logic:
+- Same error 3x in session → `decision: escalate_to_concierge`
+- First occurrence, retryable → `decision: retry`
+- Invariant violated → `decision: abort`
+
+The error stage emits a `decision` event with typed `proposed_actions`.
+This is a work order for the next agent, not a log line for a human.
+
+### 5. Visual Contract Convention
+
+Every event kind must define a **visual contract** alongside its data contract.
+Document in comments — not enforced by the compiler, enforced by the Critic role.
+
+```
+// visual_contract: {
+//   amplitude: pipeline_position / total_segments,
+//   color_phase: phase (invoked=warm, completed=cool, errored=red),
+//   mass: input_bytes + output_bytes,
+//   velocity: 1.0 / duration_ns (clamped),
+//   orbital_distance: depth
+// }
+```
+
+The skin interprets the contract. The contract stays fixed.
+
+### 6. The forgotten Phase
+
+Add to the Phase enum:
+
+```zig
+pub const Phase = enum {
+    discovered,
+    invoked,
+    tick,
+    supernova,
+    completed,
+    errored,
+    forgotten,   // ← NEW: primitive deregistered / removed
+};
+```
+
+A star that goes dark without a supernova is a ghost.
+Emit `forgotten` when any primitive is removed from the registry.
+
+### 7. progress_kind on Tick Events
+
+The `tick` phase carries no payload about *what kind of alive*.
+Add `progress_kind` enum to tick events:
+
+```zig
+pub const ProgressKind = enum {
+    heartbeat,     // generic alive signal
+    streaming,     // receiving token/byte stream
+    waiting_io,    // blocked on subprocess / disk
+    waiting_net,   // blocked on network / provider
+    computing,     // CPU-bound work in progress
+};
+```
+
+A provider streaming tokens pulses differently than a tool waiting on disk I/O.
+The visual layer needs this distinction.
+
+---
+
+*These revelations inform the implementation order. See WHAT TO IMPLEMENT (IN ORDER) above.*
+*The journal entry for this session is preserved at journal/2026-04-on-being-seen.md.*

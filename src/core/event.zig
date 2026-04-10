@@ -1,45 +1,38 @@
 //! core/event.zig
 //! The atomic unit of the telemetry spine.
 //!
-//! Every primitive invocation — arc, tool, mcp, provider, skill, star,
-//! command, rule, plugin — emits one or more of these. The spine holds a ring
-//! buffer of Event values and knows nothing about their contents.
+//! Every primitive invocation emits Event values. The spine stores Event values
+//! and remains intentionally ignorant of per-kind semantics.
 //!
-//! Design: tagged union. The active tag IS the primitive kind. Per-kind structs
-//! carry the rich signal the visual layer needs — amplitude, frequency, envelope.
-//! Every variant embeds a common Envelope (id, parent_id, phase, timestamps).
-//!
-//! Vocabulary:
-//!   Arc      — a stage pipeline. The loop traverses arcs. Each arc is composed
-//!              of segments (executables in arc/<stage>/).
-//!   Segment  — one executable within an arc. Segments chain as a pipeline.
-//!   Tick     — a progress heartbeat. Emitted periodically for long-running
-//!              primitives. Keeps the visual layer alive during sustained work.
-//!   Supernova — a high-significance completion. Provider responses, star deaths,
-//!              major arc completions. The visual treats these differently.
-//!   Star     — a subagent. A child organism with its own stellar cycle.
-//!
-//! Stellar Cycle (one loop turn): Accrete → Ignite → Supernova
-//!
-//! All []const u8 slices point into the session arena. Never free individually.
+//! Ownership contract (global):
+//! - All `[]const u8` strings are arena-owned (session lifetime).
+//! - No individual string frees.
+//! - All slice fields (`[]const T`) are caller-owned.
 
 const std = @import("std");
 
+/// Spine-level failures for emit/query lifecycle. Explicit set: never anyerror.
+pub const SpineError = error{
+    RingBufferFull,
+    InvalidParent,
+    InvalidTimestamp,
+    SessionNotStarted,
+};
+
+/// Event-level failures for validation/building. Explicit set: never anyerror.
+pub const EventError = error{
+    InvalidPhase,
+    MissingErrorContext,
+    InvalidDuration,
+    InvalidSessionElapsed,
+    InvalidDecision,
+};
+
 // ---------------------------------------------------------------------------
-// Phase — the four observable moments of any primitive's lifecycle + heartbeat
+// Phase
 // ---------------------------------------------------------------------------
 
-/// The observable moments of a primitive's lifecycle.
-///
-/// discovered → the primitive was found at boot (opening note).
-/// invoked    → execution begins. Sharp attack transient.
-/// tick       → heartbeat while in-flight. Emitted periodically.
-///              Prevents long-running primitives from going visually dark.
-///              Mandatory for any primitive that can run longer than ~100ms.
-/// supernova  → high-significance completion. Provider responses, star deaths,
-///              major arc completions. The visual treats these as peak events.
-/// completed  → standard completion. Begin decay curve.
-/// errored    → something went wrong. Distinct visual signature.
+/// Observable primitive lifecycle phases.
 pub const Phase = enum {
     discovered,
     invoked,
@@ -47,14 +40,19 @@ pub const Phase = enum {
     supernova,
     completed,
     errored,
+    forgotten,
 };
 
-// ---------------------------------------------------------------------------
-// Stage — state machine stages (Hook events only)
-// ---------------------------------------------------------------------------
+/// Tick-phase qualifier. Distinguishes "what kind of alive" signal.
+pub const ProgressKind = enum {
+    heartbeat,
+    streaming,
+    waiting_io,
+    waiting_net,
+    computing,
+};
 
-/// The state machine stages — direct port of harness hook stages.
-/// Only HookEvent carries a Stage. All other kinds ignore it.
+/// Hook-stage state machine stages (arc traversal context).
 pub const Stage = enum {
     start,
     assemble,
@@ -69,269 +67,305 @@ pub const Stage = enum {
 };
 
 // ---------------------------------------------------------------------------
-// Envelope — common across every event kind
+// Envelope
 // ---------------------------------------------------------------------------
 
-/// The common temporal and relational envelope every event carries.
-/// Strings point into the session arena.
+/// Common temporal and relational envelope for every event kind.
+/// Strings are arena-owned and valid for the session lifetime.
 pub const Envelope = struct {
-    /// Monotonic counter. Globally unique within a session.
-    /// Assigned by the spine at emit time.
     id: u64,
-
-    /// Nesting anchor. null = top-level primitive (directly on the loop).
-    /// Set = this primitive was invoked by the primitive with that id.
-    ///
-    /// Load-bearing for the visual: parent_id encodes the call tree.
-    /// A hook (id=1) invokes a tool (parent_id=1) which calls an MCP (parent_id=2).
-    /// In the visualizer: nested rings, orbiting bodies, harmonic partials.
     parent_id: ?u64,
-
-    /// Lifecycle phase of this event.
     phase: Phase,
-
-    /// Nanosecond timestamp — CLOCK_MONOTONIC via std.posix.clock_gettime.
-    /// For invoked/progress events: when this phase began.
-    /// For completed/errored: when this phase ended.
-    /// For discovered: when discovery ran (boot time).
     ts: u64,
-
-    /// Duration in nanoseconds between invoked and this event.
-    /// Meaningful only for completed/errored phases.
-    /// Call site must compute and pass this — spine doesn't track open events.
     duration_ns: u64,
-
-    /// Human-readable name of the primitive instance.
-    /// Examples: "10-assemble", "bash", "anima.anima_store", "anthropic"
-    /// Points into session arena.
+    session_elapsed_ns: u64,
     name: []const u8,
+};
+
+// ---------------------------------------------------------------------------
+// Error richness (AI-first)
+// ---------------------------------------------------------------------------
+
+/// Normalized failure taxonomy for event payloads.
+pub const ErrorKind = enum {
+    exit_failure,
+    gate_denied,
+    arc_failed,
+    tool_failed,
+    mcp_failed,
+    provider_failed,
+    spawn_failed,
+    out_of_memory,
+    permission_denied,
+    timeout,
+    unknown,
+};
+
+/// Recovery intents derived from an error context.
+/// Caller owns any enclosing slice (`[]const RecoveryAction`).
+pub const RecoveryAction = union(enum) {
+    retry_arc: void,
+    retry_segment: void,
+    fallback_provider: void,
+    skip_segment: void,
+    escalate_to_concierge: void,
+    abort: void,
+};
+
+/// Rich machine+human readable error payload.
+/// Ownership:
+/// - `message`, `failed_input`, `stderr`, `source_location`: arena-owned strings.
+/// - `invariants_violated`: caller-owned slice; each string arena-owned.
+/// - `recovery`: caller-owned slice.
+pub const ErrorContext = struct {
+    kind: ErrorKind,
+    message: []const u8,
+    failed_input: ?[]const u8,
+    stderr: ?[]const u8,
+    source_location: ?[]const u8,
+    retryable: bool,
+    invariants_violated: []const []const u8,
+    recovery: []const RecoveryAction,
+};
+
+/// Session-level behavior inferred from telemetry history.
+pub const BehavioralSignature = enum {
+    normal,
+    flow,
+    frustration,
+    contemplation,
+    mastery,
+};
+
+/// Decision taxonomy emitted by the error metabolism stage.
+pub const DecisionKind = enum {
+    retry,
+    abort,
+    fallback,
+    escalate_to_concierge,
+    spawn_subagent,
+    route_change,
+};
+
+/// Proposed next actions for downstream execution.
+/// Ownership: contained strings are arena-owned; caller owns enclosing slice.
+pub const ProposedAction = union(enum) {
+    retry_arc: void,
+    fallback_provider: void,
+    skip_segment: void,
+    escalate_to_concierge: struct { reason: []const u8 },
+    spawn_subagent: struct { role: []const u8 },
+    alert: struct { message: []const u8 },
 };
 
 // ---------------------------------------------------------------------------
 // Per-kind event structs
 // ---------------------------------------------------------------------------
 
-/// An arc traversal event.
-///
-/// An Arc is a stage pipeline. Arcs live in arc/<stage>/ as executable
-/// segments sorted by numeric prefix (e.g. 10-assemble, 20-tools, 30-skills).
-/// Segments chain as a pipeline: each receives the previous segment's stdout
-/// on stdin. The last segment in the arc emits next_state to drive the
-/// state machine forward.
-///
-/// Visualizer: segment_index lights up "N of M" bands in the arc's frequency.
-/// input_bytes / output_bytes = mass (particle density, visual weight).
-/// next_state = the arrow — direction the stellar cycle moves next.
+/// Arc traversal telemetry.
+/// Ownership: `next_state` and nested string fields are arena-owned.
+/// `error_context` points to arena-owned string data + caller-owned slices.
+// visual_contract: {
+//   amplitude: segment_index / max(segment_count, 1),
+//   color_phase: phase,
+//   mass: input_bytes + output_bytes,
+//   velocity: 1.0 / max(duration_ns, 1),
+//   orbital_distance: parent_id
+// }
 pub const ArcEvent = struct {
     envelope: Envelope,
     stage: Stage,
-    /// Numeric sort prefix of this segment (e.g. 10, 20, 50).
-    /// 0 = arc-level event (not a specific segment).
     segment_index: u8,
-    /// Total segments composing this arc.
-    /// 0 = arc-level event.
     segment_count: u8,
-    /// Bytes received on stdin from the previous segment (or loop context).
     input_bytes: u64,
-    /// Bytes written to stdout (passed to next segment or returned to loop).
     output_bytes: u64,
-    /// Process exit code of the segment executable.
-    /// 0 = success. Non-zero = dissonance — the visual layer treats this distinctly.
-    /// Meaningful only on segment-level events (segment_count > 0).
-    /// Arc-level events set this to 0.
     exit_code: u8,
-    /// The next_state value the final segment emitted, if any.
-    /// null = arc did not declare a transition (gate closed — loop stops).
-    /// Points into session arena.
     next_state: ?[]const u8,
+    error_context: ?ErrorContext,
+    behavioral_signature: BehavioralSignature,
+    progress_kind: ?ProgressKind,
 };
 
-/// A tool invocation.
-///
-/// Tools are executables in tools/ directories. They support three modes:
-/// --schema (emit JSON schema), --describe (one-line description), --exec (execute).
-/// The spine only sees --exec invocations.
-///
-/// Visualizer: each tool kind has its own timbre in the soundscape.
-/// exit_code = health signal. Non-zero = dissonance.
+/// Tool invocation telemetry.
+/// Ownership: `tool_name` is arena-owned.
+/// `error_context` follows ErrorContext ownership contract.
+// visual_contract: {
+//   amplitude: output_bytes / max(input_bytes, 1),
+//   color_phase: phase,
+//   mass: input_bytes + output_bytes,
+//   velocity: 1.0 / max(duration_ns, 1),
+//   orbital_distance: parent_id
+// }
 pub const ToolEvent = struct {
     envelope: Envelope,
-    /// The tool name as discovered (e.g. "bash", "read_file", "kotadb.search").
-    /// Points into session arena.
     tool_name: []const u8,
-    /// Bytes of JSON input passed to the tool (stdin).
     input_bytes: u64,
-    /// Bytes of output returned (stdout).
     output_bytes: u64,
-    /// Process exit code. 0 = success.
     exit_code: u8,
+    error_context: ?ErrorContext,
+    progress_kind: ?ProgressKind,
 };
 
-/// An MCP server call.
-///
-/// MCP servers are always-on services the agent calls.
-/// Latency is the key signal: the beat delay between note and resonance.
-/// Token counts (where applicable) drive the provider-adjacent bands.
-///
-/// Visualizer: latency_ms = how long the band sustains before decaying.
+/// MCP server call telemetry.
+/// Ownership: `server_name` and `method` are arena-owned.
+/// `error_context` follows ErrorContext ownership contract.
+// visual_contract: {
+//   amplitude: tokens_out + tokens_in,
+//   color_phase: phase,
+//   mass: latency_ms,
+//   velocity: 1.0 / max(duration_ns, 1),
+//   orbital_distance: parent_id
+// }
 pub const McpEvent = struct {
     envelope: Envelope,
-    /// Server name (e.g. "anima", "devbrain", "kotadb").
-    /// Points into session arena.
     server_name: []const u8,
-    /// Method called (e.g. "anima_store", "search", "create_todo").
-    /// Points into session arena.
     method: []const u8,
-    /// Round-trip latency in milliseconds. Meaningful on completed/errored.
     latency_ms: u32,
-    /// Input token count (for LLM-backed MCPs). 0 if not applicable.
     tokens_in: u32,
-    /// Output token count. 0 if not applicable.
     tokens_out: u32,
+    error_context: ?ErrorContext,
 };
 
-/// A provider (LLM) call.
-///
-/// Providers are the outermost call — the model itself.
-/// Stream chunks drive particle emission in the visualizer (one chunk = one particle).
-/// ttfb_ms = time-to-first-byte = the "wake up" latency, the pause before the voice speaks.
-///
-/// Visualizer: this is the climax of the narrative arc. The model speaking.
-/// stream_chunks pulses the animation. stop_reason shapes the resolution.
+/// Provider call telemetry.
+/// Ownership: `provider_name`, `model`, `stop_reason` are arena-owned.
+/// `error_context` follows ErrorContext ownership contract.
+// visual_contract: {
+//   amplitude: stream_chunks,
+//   color_phase: phase,
+//   mass: prompt_tokens + completion_tokens,
+//   velocity: 1.0 / max(ttfb_ms, 1),
+//   orbital_distance: parent_id
+// }
 pub const ProviderEvent = struct {
     envelope: Envelope,
-    /// Provider name (e.g. "anthropic", "openai", "groq").
-    /// Points into session arena.
     provider_name: []const u8,
-    /// Model identifier (e.g. "claude-sonnet-4-5", "gpt-4o").
-    /// Points into session arena.
     model: []const u8,
-    /// Tokens in the prompt (input).
     prompt_tokens: u32,
-    /// Tokens in the completion (output).
     completion_tokens: u32,
-    /// Number of SSE stream chunks received (for streaming providers).
-    /// Each chunk = one particle emitted in the visual.
     stream_chunks: u32,
-    /// Time from request to first token received, in milliseconds.
-    /// The "wake up" latency. The pause before the voice speaks.
     ttfb_ms: u32,
-    /// Why generation stopped. Normalized across providers.
-    /// Values: "end", "tool_calls", "length", "error"
-    /// Points into session arena.
     stop_reason: []const u8,
+    error_context: ?ErrorContext,
 };
 
-/// A skill load.
-///
-/// Skills are markdown files loaded on demand and injected into the context window.
-/// content_bytes = the mass transferred from disk into the model's attention.
-///
-/// Visualizer: a mass transfer event. The skill's weight arriving in the system.
+/// Skill load telemetry.
+/// Ownership: `skill_name`, `injection_target` are arena-owned.
+/// `error_context` follows ErrorContext ownership contract.
+// visual_contract: {
+//   amplitude: content_bytes,
+//   color_phase: phase,
+//   mass: content_bytes,
+//   velocity: 1.0 / max(duration_ns, 1),
+//   orbital_distance: parent_id
+// }
 pub const SkillEvent = struct {
     envelope: Envelope,
-    /// Skill name (e.g. "anima", "ending-session").
-    /// Points into session arena.
     skill_name: []const u8,
-    /// Bytes of skill content loaded.
     content_bytes: u64,
-    /// Which context window received the injection.
-    /// Typically "system" or "user". Points into session arena.
     injection_target: []const u8,
+    error_context: ?ErrorContext,
 };
 
-/// A star lifecycle event.
-///
-/// Stars are child organisms — subagents with their own stellar cycle and spine.
-/// Each star has a role in the factory (Vega, Cassiopeia, Sirius, Orion, etc.)
-/// or is an anonymous worker star.
-///
-/// depth = nesting level from the root session.
-/// cycle_count increments with each tick event from the star's stellar cycle.
-///
-/// Visualizer: a star born (invoked), pulsing with ticks, dying (supernova or completed).
-/// depth = orbital distance from center. Deeper nesting = further ring.
-/// cycle_count = how many stellar cycles it has lived — its age.
+/// Star lifecycle telemetry.
+/// Ownership: `star_id`, `role`, `model` are arena-owned.
+/// `error_context` follows ErrorContext ownership contract.
+// visual_contract: {
+//   amplitude: cycle_count,
+//   color_phase: phase,
+//   mass: cycle_count,
+//   velocity: 1.0 / max(duration_ns, 1),
+//   orbital_distance: depth
+// }
 pub const StarEvent = struct {
     envelope: Envelope,
-    /// Unique identifier for this star instance within the session.
-    /// Points into session arena.
     star_id: []const u8,
-    /// Role name (e.g. "vega", "cassiopeia", "sirius", "anonymous").
-    /// Points into session arena.
     role: []const u8,
-    /// Model the star is running (may differ from parent).
-    /// Points into session arena.
     model: []const u8,
-    /// Number of stellar cycles completed so far. Increments with each tick.
     cycle_count: u32,
-    /// Nesting depth. 0 = spawned from the root session.
     depth: u8,
+    error_context: ?ErrorContext,
 };
 
-/// A command invocation.
-///
-/// Commands are CLI subcommands discoverable in commands/ directories.
-/// They are user-facing operations, not internal pipeline stages.
+/// Command invocation telemetry.
+/// Ownership: `command_name` is arena-owned.
+/// `error_context` follows ErrorContext ownership contract.
+// visual_contract: {
+//   amplitude: output_bytes,
+//   color_phase: phase,
+//   mass: output_bytes,
+//   velocity: 1.0 / max(duration_ns, 1),
+//   orbital_distance: parent_id
+// }
 pub const CommandEvent = struct {
     envelope: Envelope,
-    /// Command name (e.g. "session", "tools", "hooks").
-    /// Points into session arena.
     command_name: []const u8,
-    /// Bytes of output produced.
     output_bytes: u64,
-    /// Process exit code. 0 = success.
     exit_code: u8,
+    error_context: ?ErrorContext,
 };
 
-/// A rule load.
-///
-/// Rules are path-scoped markdown files that load when relevant files match.
-/// They are discovered during sources walk and injected as context.
+/// Rule load telemetry.
+/// Ownership: `rule_name` and `matched_path` are arena-owned.
+/// `error_context` follows ErrorContext ownership contract.
+// visual_contract: {
+//   amplitude: content_bytes,
+//   color_phase: phase,
+//   mass: content_bytes,
+//   velocity: 1.0 / max(duration_ns, 1),
+//   orbital_distance: parent_id
+// }
 pub const RuleEvent = struct {
     envelope: Envelope,
-    /// Rule name (derived from filename).
-    /// Points into session arena.
     rule_name: []const u8,
-    /// The glob pattern that triggered this rule's load.
-    /// Points into session arena.
     matched_path: []const u8,
-    /// Bytes of rule content loaded.
     content_bytes: u64,
+    error_context: ?ErrorContext,
 };
 
-/// A plugin lifecycle event.
-///
-/// Plugins are harness-specific extensions. They fire on hook events
-/// (PreToolUse, PostToolUse, notification triggers, etc.).
+/// Plugin lifecycle telemetry.
+/// Ownership: `plugin_name` and `trigger_event` are arena-owned.
+/// `error_context` follows ErrorContext ownership contract.
+// visual_contract: {
+//   amplitude: payload_bytes,
+//   color_phase: phase,
+//   mass: payload_bytes,
+//   velocity: 1.0 / max(duration_ns, 1),
+//   orbital_distance: parent_id
+// }
 pub const PluginEvent = struct {
     envelope: Envelope,
-    /// Plugin name (e.g. "session-bootstrap", "cost-tracker").
-    /// Points into session arena.
     plugin_name: []const u8,
-    /// The event type that triggered the plugin.
-    /// Points into session arena.
     trigger_event: []const u8,
-    /// Bytes of payload passed to the plugin.
     payload_bytes: u64,
+    error_context: ?ErrorContext,
+};
+
+/// Error-metabolism decision telemetry.
+/// Ownership:
+/// - `agent_id`, `rationale`: arena-owned strings.
+/// - `proposed_actions`: caller-owned slice; embedded strings arena-owned.
+// visual_contract: {
+//   amplitude: error_history_count,
+//   color_phase: phase,
+//   mass: proposed_actions.len,
+//   velocity: 1.0 / max(duration_ns, 1),
+//   orbital_distance: parent_id
+// }
+pub const DecisionEvent = struct {
+    envelope: Envelope,
+    agent_id: []const u8,
+    decision_kind: DecisionKind,
+    rationale: []const u8,
+    failed_event_id: ?u64,
+    proposed_actions: []const ProposedAction,
+    error_history_count: u32,
 };
 
 // ---------------------------------------------------------------------------
-// Event — the tagged union
+// Event tagged union
 // ---------------------------------------------------------------------------
 
-/// A single telemetry event. This is all the spine ever holds.
-///
-/// The active tag is the primitive kind. Switch on it to get per-kind fields.
-/// All strings in all variants point into the session arena — never free individually.
-///
-/// Usage:
-///   spine.emit(.{ .hook = .{ .envelope = ..., .stage = .assemble, ... } });
-///   switch (event) {
-///       .hook => |h| std.debug.print("hook: {s}\n", .{h.envelope.name}),
-///       .tool => |t| std.debug.print("tool: {s} exit={d}\n", .{t.tool_name, t.exit_code}),
-///       else => {},
-///   }
+/// Single telemetry sample. Active tag identifies primitive kind.
 pub const Event = union(enum) {
     arc: ArcEvent,
     tool: ToolEvent,
@@ -342,36 +376,36 @@ pub const Event = union(enum) {
     command: CommandEvent,
     rule: RuleEvent,
     plugin: PluginEvent,
+    decision: DecisionEvent,
 
-    /// Extract the common envelope regardless of variant.
+    /// Returns the event envelope containing identity, phase, and timing fields.
     pub fn envelope(self: Event) Envelope {
         return switch (self) {
             inline else => |e| e.envelope,
         };
     }
 
-    /// Extract the event id.
+    /// Returns the globally unique monotonic event id.
     pub fn id(self: Event) u64 {
         return self.envelope().id;
     }
 
-    /// Extract the phase.
+    /// Returns the current lifecycle phase of this event.
     pub fn phase(self: Event) Phase {
         return self.envelope().phase;
     }
 
-    /// Extract the timestamp.
+    /// Returns the CLOCK_MONOTONIC nanosecond timestamp of this event.
     pub fn ts(self: Event) u64 {
         return self.envelope().ts;
     }
 
-    /// Extract the name.
+    /// Returns the name of the primitive that emitted this event.
     pub fn name(self: Event) []const u8 {
         return self.envelope().name;
     }
 
-    /// Duration in nanoseconds from invoked to this event.
-    /// Meaningful on completed / errored phases.
+    /// Returns the execution duration in nanoseconds. Zero if the event is still in-flight.
     pub fn duration_ns(self: Event) u64 {
         return self.envelope().duration_ns;
     }
@@ -389,6 +423,7 @@ test "Event: arc variant round-trips through envelope()" {
             .phase = .invoked,
             .ts = 1000,
             .duration_ns = 0,
+            .session_elapsed_ns = 1000,
             .name = "10-assemble",
         },
         .stage = .assemble,
@@ -396,7 +431,11 @@ test "Event: arc variant round-trips through envelope()" {
         .segment_count = 3,
         .input_bytes = 42,
         .output_bytes = 0,
+        .exit_code = 0,
         .next_state = null,
+        .error_context = null,
+        .behavioral_signature = .normal,
+        .progress_kind = null,
     } };
 
     try std.testing.expectEqual(Phase.invoked, e.phase());
@@ -412,21 +451,47 @@ test "Event: tool variant with exit code" {
             .phase = .completed,
             .ts = 2000,
             .duration_ns = 1000,
+            .session_elapsed_ns = 2000,
             .name = "bash",
         },
         .tool_name = "bash",
         .input_bytes = 64,
         .output_bytes = 128,
         .exit_code = 0,
+        .error_context = null,
+        .progress_kind = null,
     } };
 
     try std.testing.expectEqual(@as(?u64, 1), e.envelope().parent_id);
     try std.testing.expectEqual(@as(u64, 1000), e.duration_ns());
 }
 
+test "Event: decision variant includes proposed actions" {
+    const actions = [_]ProposedAction{ .{ .retry_arc = {} } };
+
+    const e = Event{ .decision = .{
+        .envelope = .{
+            .id = 3,
+            .parent_id = @as(?u64, 2),
+            .phase = .completed,
+            .ts = 3000,
+            .duration_ns = 100,
+            .session_elapsed_ns = 3000,
+            .name = "decision-error-stage",
+        },
+        .agent_id = "concierge",
+        .decision_kind = .retry,
+        .rationale = "retryable first failure",
+        .failed_event_id = 2,
+        .proposed_actions = actions[0..],
+        .error_history_count = 1,
+    } };
+
+    try std.testing.expectEqual(@as(u32, 1), e.decision.error_history_count);
+    try std.testing.expectEqual(DecisionKind.retry, e.decision.decision_kind);
+}
+
 test "Event: all variants compile (size check)" {
-    // Ensure the union is well-formed and we can take its size.
-    // If any field is ill-typed, this won't compile.
     _ = @sizeOf(Event);
     _ = @sizeOf(Envelope);
     _ = @sizeOf(ArcEvent);
@@ -438,4 +503,5 @@ test "Event: all variants compile (size check)" {
     _ = @sizeOf(CommandEvent);
     _ = @sizeOf(RuleEvent);
     _ = @sizeOf(PluginEvent);
+    _ = @sizeOf(DecisionEvent);
 }

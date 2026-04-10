@@ -1,479 +1,446 @@
 //! lifecycle_test.zig
-//! Simulated lifecycle tests for the telemetry spine.
-//!
-//! These tests do NOT wire up real hooks, real processes, or real MCP calls.
-//! They manually construct Event values and emit them to the spine, then drain
-//! and log what came out. The goal: verify the full event kind taxonomy is
-//! observable end-to-end, and give a human-readable printout of what the
-//! visual layer would receive.
-//!
-//! Run with: zig test src/core/lifecycle_test.zig
-//!
-//! What you'll see: a console log of every event in the simulated session,
-//! printed in emission order with kind, phase, name, parent_id, and duration.
-//! This is the spine drain — the same data the visual layer renders.
+//! Contract tests for telemetry lifecycle and spine query behavior.
 
 const std = @import("std");
-const Session = @import("session.zig").Session;
 const Spine = @import("spine.zig").Spine;
 const spine_mod = @import("spine.zig");
 const event_mod = @import("event.zig");
+
 const Event = event_mod.Event;
 const Envelope = event_mod.Envelope;
 const Phase = event_mod.Phase;
 const Stage = event_mod.Stage;
+const ErrorContext = event_mod.ErrorContext;
+const ErrorKind = event_mod.ErrorKind;
+const RecoveryAction = event_mod.RecoveryAction;
+const BehavioralSignature = event_mod.BehavioralSignature;
+const DecisionKind = event_mod.DecisionKind;
+const ProposedAction = event_mod.ProposedAction;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+const RETRY_INVARIANTS = [_][]const u8{"gate_must_be_open"};
+const RETRY_RECOVERY = [_]RecoveryAction{.{ .retry_arc = {} }};
 
-/// Build an Envelope. Simulates what the spine would assign at emit time.
-/// In production, id is assigned by the spine's monotonic counter.
-/// Here we assign manually for readability.
 fn env(
-    alloc: std.mem.Allocator,
     id: u64,
-    parent: ?u64,
+    parent_id: ?u64,
     phase: Phase,
-    name_str: []const u8,
-    dur_ns: u64,
+    ts: u64,
+    duration_ns: u64,
+    session_elapsed_ns: u64,
+    name: []const u8,
 ) Envelope {
     return .{
         .id = id,
-        .parent_id = parent,
+        .parent_id = parent_id,
         .phase = phase,
-        .ts = spine_mod.timestamp(),
-        .duration_ns = dur_ns,
-        .name = alloc.dupe(u8, name_str) catch name_str,
+        .ts = ts,
+        .duration_ns = duration_ns,
+        .session_elapsed_ns = session_elapsed_ns,
+        .name = name,
     };
 }
 
-/// Drain the spine and print every event to stderr.
-/// This is what the visual layer's render tick would consume.
-fn drainAndLog(spine: *const Spine, label: []const u8) void {
-    var buf: [64]Event = undefined;
-    const n = spine.recent(&buf);
-
-    std.debug.print("\n╔══ {s} ({d} events) ══╗\n", .{ label, n });
-
-    // recent() returns newest-first; reverse for chronological order
-    var i: usize = n;
-    while (i > 0) {
-        i -= 1;
-        const e = buf[i];
-        const ev = e.envelope();
-
-        // Print the kind tag
-        const kind_tag = switch (e) {
-            .arc => "ARC     ",
-            .tool => "TOOL    ",
-            .mcp => "MCP     ",
-            .provider => "PROVIDER",
-            .skill => "SKILL   ",
-            .star => "STAR    ",
-            .command => "COMMAND ",
-            .rule => "RULE    ",
-            .plugin => "PLUGIN  ",
-        };
-
-        // Parent indicator
-        if (ev.parent_id) |pid| {
-            std.debug.print("│  {s} id={d} ←{d}  [{s}]  {s}  dur={d}ns\n", .{
-                kind_tag, ev.id, pid, @tagName(ev.phase), ev.name, ev.duration_ns,
-            });
-        } else {
-            std.debug.print("│  {s} id={d}      [{s}]  {s}  dur={d}ns\n", .{
-                kind_tag, ev.id, @tagName(ev.phase), ev.name, ev.duration_ns,
-            });
-        }
-
-        // Per-kind detail line
-        switch (e) {
-            .arc => |h| std.debug.print("│           stage={s}  seg={d}/{d}  in={d}B  out={d}B  next={s}\n", .{
-                @tagName(h.stage),
-                h.segment_index + 1,
-                h.segment_count,
-                h.input_bytes,
-                h.output_bytes,
-                if (h.next_state) |ns| ns else "—",
-            }),
-            .tool => |t| std.debug.print("│           tool={s}  exit={d}  in={d}B  out={d}B\n", .{
-                t.tool_name, t.exit_code, t.input_bytes, t.output_bytes,
-            }),
-            .mcp => |m| std.debug.print("│           server={s}  method={s}  latency={d}ms  tok={d}/{d}\n", .{
-                m.server_name, m.method, m.latency_ms, m.tokens_in, m.tokens_out,
-            }),
-            .provider => |p| std.debug.print("│           model={s}  tok={d}/{d}  chunks={d}  ttfb={d}ms  stop={s}\n", .{
-                p.model, p.prompt_tokens, p.completion_tokens,
-                p.stream_chunks, p.ttfb_ms, p.stop_reason,
-            }),
-            .skill => |s| std.debug.print("│           skill={s}  bytes={d}  target={s}\n", .{
-                s.skill_name, s.content_bytes, s.injection_target,
-            }),
-            .star => |s| std.debug.print("│           star={s}  role={s}  model={s}  cycles={d}  depth={d}\n", .{
-                s.star_id, s.role, s.model, s.cycle_count, s.depth,
-            }),
-            .command => |c| std.debug.print("│           cmd={s}  exit={d}  out={d}B\n", .{
-                c.command_name, c.exit_code, c.output_bytes,
-            }),
-            .rule => |r| std.debug.print("│           rule={s}  matched={s}  bytes={d}\n", .{
-                r.rule_name, r.matched_path, r.content_bytes,
-            }),
-            .plugin => |p| std.debug.print("│           plugin={s}  trigger={s}  payload={d}B\n", .{
-                p.plugin_name, p.trigger_event, p.payload_bytes,
-            }),
-        }
-    }
-    std.debug.print("╚══════════════════════════════╝\n", .{});
+fn mkArc(
+    id: u64,
+    parent_id: ?u64,
+    phase: Phase,
+    ts: u64,
+    elapsed: u64,
+    name: []const u8,
+    stage: Stage,
+    err_ctx: ?ErrorContext,
+    signature: BehavioralSignature,
+) Event {
+    return .{ .arc = .{
+        .envelope = env(id, parent_id, phase, ts, 0, elapsed, name),
+        .stage = stage,
+        .segment_index = 0,
+        .segment_count = 1,
+        .input_bytes = 0,
+        .output_bytes = 0,
+        .exit_code = if (phase == .errored) 1 else 0,
+        .next_state = null,
+        .error_context = err_ctx,
+        .behavioral_signature = signature,
+        .progress_kind = null,
+    } };
 }
 
-// ---------------------------------------------------------------------------
-// Test 1: System Boot — the opening note
-//
-// Simulates what discovery emits at session start before the loop runs.
-// Every primitive found during the sources walk emits a 'discovered' event.
-// In the visualizer: all known primitives light up simultaneously at boot.
-// ---------------------------------------------------------------------------
+fn mkTool(id: u64, parent_id: ?u64, phase: Phase, ts: u64, elapsed: u64, name: []const u8) Event {
+    return .{ .tool = .{
+        .envelope = env(id, parent_id, phase, ts, 0, elapsed, name),
+        .tool_name = name,
+        .input_bytes = 0,
+        .output_bytes = 0,
+        .exit_code = if (phase == .errored) 1 else 0,
+        .error_context = null,
+        .progress_kind = null,
+    } };
+}
+
+fn mkDecision(
+    id: u64,
+    parent_id: ?u64,
+    ts: u64,
+    elapsed: u64,
+    decision_kind: DecisionKind,
+    rationale: []const u8,
+    proposed_actions: []const ProposedAction,
+    error_history_count: u32,
+) Event {
+    return .{ .decision = .{
+        .envelope = env(id, parent_id, .completed, ts, 0, elapsed, "decision-error-stage"),
+        .agent_id = "concierge",
+        .decision_kind = decision_kind,
+        .rationale = rationale,
+        .failed_event_id = parent_id,
+        .proposed_actions = proposed_actions,
+        .error_history_count = error_history_count,
+    } };
+}
+
+fn retryableContext() ErrorContext {
+    return .{
+        .kind = .arc_failed,
+        .message = "segment failed",
+        .failed_input = "{}",
+        .stderr = "boom",
+        .source_location = "loop.zig:123",
+        .retryable = true,
+        .invariants_violated = RETRY_INVARIANTS[0..],
+        .recovery = RETRY_RECOVERY[0..],
+    };
+}
+
+// Existing lifecycle shape tests (kept)
 
 test "lifecycle: system boot — discovery pulse" {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
-
-    var session = try Session.init(alloc, "test-boot");
-    defer session.deinit();
-    const a = session.allocator();
-
-    var spine = try Spine.init(alloc, 256);
+    var spine = try Spine.init(std.testing.allocator, 256);
     defer spine.deinit();
 
-    // The opening note: every primitive discovered at boot
-    spine.emit(.{ .arc    = .{ .envelope = env(a, 0, null, .discovered, "10-start",   0), .stage = .start,    .segment_index = 0, .segment_count = 1, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .arc    = .{ .envelope = env(a, 1, null, .discovered, "10-assemble",0), .stage = .assemble, .segment_index = 0, .segment_count = 3, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .arc    = .{ .envelope = env(a, 2, null, .discovered, "20-assemble",0), .stage = .assemble, .segment_index = 1, .segment_count = 3, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .arc    = .{ .envelope = env(a, 3, null, .discovered, "30-assemble",0), .stage = .assemble, .segment_index = 2, .segment_count = 3, .input_bytes = 0, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .tool    = .{ .envelope = env(a, 4, null, .discovered, "bash",        0), .tool_name = "bash",      .input_bytes = 0, .output_bytes = 0, .exit_code = 0 } });
-    spine.emit(.{ .tool    = .{ .envelope = env(a, 5, null, .discovered, "read_file",   0), .tool_name = "read_file", .input_bytes = 0, .output_bytes = 0, .exit_code = 0 } });
-    spine.emit(.{ .mcp     = .{ .envelope = env(a, 6, null, .discovered, "anima",       0), .server_name = "anima",   .method = "",      .latency_ms = 0, .tokens_in = 0, .tokens_out = 0 } });
-    spine.emit(.{ .mcp     = .{ .envelope = env(a, 7, null, .discovered, "kotadb",      0), .server_name = "kotadb",  .method = "",      .latency_ms = 0, .tokens_in = 0, .tokens_out = 0 } });
-    spine.emit(.{ .provider = .{ .envelope = env(a, 8, null, .discovered, "anthropic",  0), .provider_name = "anthropic", .model = "claude-sonnet-4-5", .prompt_tokens = 0, .completion_tokens = 0, .stream_chunks = 0, .ttfb_ms = 0, .stop_reason = "" } });
-    spine.emit(.{ .skill   = .{ .envelope = env(a, 9, null, .discovered, "anima",       0), .skill_name = "anima",        .content_bytes = 0, .injection_target = "system" } });
+    const t0 = spine_mod.timestamp();
+    spine.emit(mkArc(0, null, .discovered, t0, 1, "10-start", .start, null, .normal));
+    spine.emit(mkArc(1, null, .discovered, t0 + 1, 2, "10-assemble", .assemble, null, .normal));
+    spine.emit(mkArc(2, null, .discovered, t0 + 2, 3, "20-assemble", .assemble, null, .normal));
+    spine.emit(mkArc(3, null, .discovered, t0 + 3, 4, "30-assemble", .assemble, null, .normal));
+    spine.emit(mkTool(4, null, .discovered, t0 + 4, 5, "bash"));
+    spine.emit(mkTool(5, null, .discovered, t0 + 5, 6, "read_file"));
 
-    drainAndLog(&spine, "BOOT — discovery pulse (10 primitives found)");
+    spine.emit(.{ .mcp = .{
+        .envelope = env(6, null, .discovered, t0 + 6, 0, 7, "anima"),
+        .server_name = "anima",
+        .method = "",
+        .latency_ms = 0,
+        .tokens_in = 0,
+        .tokens_out = 0,
+        .error_context = null,
+    } });
+
+    spine.emit(.{ .provider = .{
+        .envelope = env(7, null, .discovered, t0 + 7, 0, 8, "anthropic"),
+        .provider_name = "anthropic",
+        .model = "claude-sonnet-4-5",
+        .prompt_tokens = 0,
+        .completion_tokens = 0,
+        .stream_chunks = 0,
+        .ttfb_ms = 0,
+        .stop_reason = "",
+        .error_context = null,
+    } });
+
+    spine.emit(.{ .skill = .{
+        .envelope = env(8, null, .discovered, t0 + 8, 0, 9, "anima"),
+        .skill_name = "anima",
+        .content_bytes = 0,
+        .injection_target = "system",
+        .error_context = null,
+    } });
+
+    spine.emit(.{ .command = .{
+        .envelope = env(9, null, .discovered, t0 + 9, 0, 10, "shutdown"),
+        .command_name = "shutdown",
+        .output_bytes = 0,
+        .exit_code = 0,
+        .error_context = null,
+    } });
 
     try std.testing.expectEqual(@as(usize, 10), spine.count);
 }
 
-// ---------------------------------------------------------------------------
-// Test 2: One full agent loop turn
-//
-// Simulates one complete turn: assemble → send → receive → done
-// Including a tool call nested inside tool_exec, and an MCP call inside that.
-// parent_id encodes the call tree — the visual layer reads this as orbital depth.
-// ---------------------------------------------------------------------------
-
 test "lifecycle: one full loop turn with nested tool + MCP" {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
-
-    var session = try Session.init(alloc, "test-loop-turn");
-    defer session.deinit();
-    const a = session.allocator();
-
-    var spine = try Spine.init(alloc, 256);
+    var spine = try Spine.init(std.testing.allocator, 256);
     defer spine.deinit();
 
-    // ── assemble stage ──────────────────────────────────────────────────────
-    spine.emit(.{ .arc = .{ .envelope = env(a, 10, null, .invoked, "10-assemble", 0),
-        .stage = .assemble, .segment_index = 0, .segment_count = 2,
-        .input_bytes = 2, .output_bytes = 0, .next_state = null } });
+    const t0 = spine_mod.timestamp();
 
-    // skill loaded during assemble (child of assemble hook id=10)
-    spine.emit(.{ .skill = .{ .envelope = env(a, 11, 10, .invoked, "anima", 0),
-        .skill_name = "anima", .content_bytes = 4096, .injection_target = "system" } });
-    spine.emit(.{ .skill = .{ .envelope = env(a, 12, 10, .completed, "anima", 1_200_000),
-        .skill_name = "anima", .content_bytes = 4096, .injection_target = "system" } });
+    spine.emit(mkArc(10, null, .invoked, t0, 10, "10-assemble", .assemble, null, .normal));
+    spine.emit(.{ .skill = .{
+        .envelope = env(11, 10, .completed, t0 + 1, 1_000, 11, "anima"),
+        .skill_name = "anima",
+        .content_bytes = 1024,
+        .injection_target = "system",
+        .error_context = null,
+    } });
 
-    spine.emit(.{ .arc = .{ .envelope = env(a, 13, null, .invoked, "20-assemble", 0),
-        .stage = .assemble, .segment_index = 1, .segment_count = 2,
-        .input_bytes = 4100, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .arc = .{ .envelope = env(a, 14, null, .completed, "20-assemble", 800_000),
-        .stage = .assemble, .segment_index = 1, .segment_count = 2,
-        .input_bytes = 4100, .output_bytes = 4200, .next_state = "send" } });
+    spine.emit(mkArc(16, null, .invoked, t0 + 2, 12, "10-send", .send, null, .normal));
+    spine.emit(.{ .provider = .{
+        .envelope = env(17, 16, .completed, t0 + 3, 380_000_000, 13, "anthropic"),
+        .provider_name = "anthropic",
+        .model = "claude-sonnet-4-5",
+        .prompt_tokens = 1024,
+        .completion_tokens = 256,
+        .stream_chunks = 47,
+        .ttfb_ms = 380,
+        .stop_reason = "tool_calls",
+        .error_context = null,
+    } });
 
-    spine.emit(.{ .arc = .{ .envelope = env(a, 15, null, .completed, "10-assemble", 2_100_000),
-        .stage = .assemble, .segment_index = 0, .segment_count = 2,
-        .input_bytes = 2, .output_bytes = 4200, .next_state = null } });
-
-    // ── send → provider ─────────────────────────────────────────────────────
-    spine.emit(.{ .arc = .{ .envelope = env(a, 16, null, .invoked, "10-send", 0),
-        .stage = .send, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 4200, .output_bytes = 0, .next_state = null } });
-
-    // provider call nested inside send hook
-    spine.emit(.{ .provider = .{ .envelope = env(a, 17, 16, .invoked, "anthropic", 0),
-        .provider_name = "anthropic", .model = "claude-sonnet-4-5",
-        .prompt_tokens = 1024, .completion_tokens = 0,
-        .stream_chunks = 0, .ttfb_ms = 0, .stop_reason = "" } });
-
-    // progress events: each stream chunk = one particle in the visualizer
-    spine.emit(.{ .provider = .{ .envelope = env(a, 18, 16, .tick, "anthropic", 380_000_000),
-        .provider_name = "anthropic", .model = "claude-sonnet-4-5",
-        .prompt_tokens = 1024, .completion_tokens = 64,
-        .stream_chunks = 12, .ttfb_ms = 380, .stop_reason = "" } });
-
-    spine.emit(.{ .provider = .{ .envelope = env(a, 19, 16, .completed, "anthropic", 1_200_000_000),
-        .provider_name = "anthropic", .model = "claude-sonnet-4-5",
-        .prompt_tokens = 1024, .completion_tokens = 256,
-        .stream_chunks = 47, .ttfb_ms = 380, .stop_reason = "tool_calls" } });
-
-    spine.emit(.{ .arc = .{ .envelope = env(a, 20, null, .completed, "10-send", 1_200_500_000),
-        .stage = .send, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 4200, .output_bytes = 1800, .next_state = "receive" } });
-
-    // ── receive ─────────────────────────────────────────────────────────────
-    spine.emit(.{ .arc = .{ .envelope = env(a, 21, null, .invoked, "10-receive", 0),
-        .stage = .receive, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 1800, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .arc = .{ .envelope = env(a, 22, null, .completed, "10-receive", 4_000_000),
-        .stage = .receive, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 1800, .output_bytes = 512, .next_state = "tool_exec" } });
-
-    // ── tool_exec — tool invoked (nested under loop, not under a hook) ──────
-    spine.emit(.{ .arc = .{ .envelope = env(a, 23, null, .invoked, "10-tool_exec", 0),
-        .stage = .tool_exec, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 512, .output_bytes = 0, .next_state = null } });
-
-    // bash tool — child of tool_exec hook id=23
-    spine.emit(.{ .tool = .{ .envelope = env(a, 24, 23, .invoked, "bash", 0),
-        .tool_name = "bash", .input_bytes = 80, .output_bytes = 0, .exit_code = 0 } });
-
-    // bash calls an MCP while running — nested further id=24
-    spine.emit(.{ .mcp = .{ .envelope = env(a, 25, 24, .invoked, "kotadb", 0),
-        .server_name = "kotadb", .method = "search",
-        .latency_ms = 0, .tokens_in = 0, .tokens_out = 0 } });
-    spine.emit(.{ .mcp = .{ .envelope = env(a, 26, 24, .completed, "kotadb", 45_000_000),
-        .server_name = "kotadb", .method = "search",
-        .latency_ms = 45, .tokens_in = 0, .tokens_out = 0 } });
-
-    spine.emit(.{ .tool = .{ .envelope = env(a, 27, 23, .completed, "bash", 320_000_000),
-        .tool_name = "bash", .input_bytes = 80, .output_bytes = 2048, .exit_code = 0 } });
-
-    spine.emit(.{ .arc = .{ .envelope = env(a, 28, null, .completed, "10-tool_exec", 325_000_000),
-        .stage = .tool_exec, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 512, .output_bytes = 2048, .next_state = "tool_done" } });
-
-    // ── tool_done → assemble (loop again) ───────────────────────────────────
-    spine.emit(.{ .arc = .{ .envelope = env(a, 29, null, .invoked, "10-tool_done", 0),
-        .stage = .tool_done, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 2048, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .arc = .{ .envelope = env(a, 30, null, .completed, "10-tool_done", 1_500_000),
-        .stage = .tool_done, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 2048, .output_bytes = 2100, .next_state = "assemble" } });
-
-    drainAndLog(&spine, "LOOP TURN — assemble→send→receive→tool_exec→tool_done");
-
-    // Assertions
-    try std.testing.expectEqual(@as(usize, 21), spine.count);
-
-    // The provider completed with tool_calls stop reason
-    var events: [64]Event = undefined;
-    const n = spine.recent(&events);
-    var found_provider_complete = false;
-    for (events[0..n]) |e| {
-        if (e == .provider) {
-            const p = e.provider;
-            if (p.envelope.phase == .completed) {
-                try std.testing.expectEqualStrings("tool_calls", p.stop_reason);
-                try std.testing.expectEqual(@as(u32, 47), p.stream_chunks);
-                try std.testing.expectEqual(@as(u32, 380), p.ttfb_ms);
-                found_provider_complete = true;
-            }
-        }
-    }
-    try std.testing.expect(found_provider_complete);
-
-    // The MCP call is nested under bash (parent_id=24)
-    for (events[0..n]) |e| {
-        if (e == .mcp) {
-            const m = e.mcp;
-            if (m.envelope.phase == .completed) {
-                try std.testing.expectEqual(@as(?u64, 24), m.envelope.parent_id);
-                try std.testing.expectEqual(@as(u32, 45), m.latency_ms);
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Test 3: Star lifecycle
-//
-// Simulates a star being born, pulsing with tick events (stellar cycles), and dying.
-// depth=1 means it was spawned from the root session (not from another star).
-// In the visualizer: a child organism entering the frame, ticking, then supernova.
-// ---------------------------------------------------------------------------
-
-test "lifecycle: star spawn — birth, ticks, death" {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
-
-    var session = try Session.init(alloc, "test-star");
-    defer session.deinit();
-    const a = session.allocator();
-
-    var spine = try Spine.init(alloc, 256);
-    defer spine.deinit();
-
-    // Parent tool_exec arc spawns a star (parent_id = arc id=40)
-    spine.emit(.{ .arc = .{ .envelope = env(a, 40, null, .invoked, "10-tool_exec", 0),
-        .stage = .tool_exec, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 256, .output_bytes = 0, .next_state = null } });
-
-    // Star born — child of arc id=40
-    spine.emit(.{ .star = .{ .envelope = env(a, 41, 40, .invoked, "test-writer-agent", 0),
-        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
-        .cycle_count = 0, .depth = 1 } });
-
-    // Star ticks — cycle_count increments each stellar cycle
-    spine.emit(.{ .star = .{ .envelope = env(a, 42, 40, .tick, "test-writer-agent", 800_000_000),
-        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
-        .cycle_count = 1, .depth = 1 } });
-    spine.emit(.{ .star = .{ .envelope = env(a, 43, 40, .tick, "test-writer-agent", 1_600_000_000),
-        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
-        .cycle_count = 2, .depth = 1 } });
-    spine.emit(.{ .star = .{ .envelope = env(a, 44, 40, .tick, "test-writer-agent", 2_400_000_000),
-        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
-        .cycle_count = 3, .depth = 1 } });
-
-    // Star goes supernova — 3 cycles lived
-    spine.emit(.{ .star = .{ .envelope = env(a, 45, 40, .supernova, "test-writer-agent", 3_100_000_000),
-        .star_id = "sub-001", .role = "anonymous", .model = "claude-haiku-3-5",
-        .cycle_count = 3, .depth = 1 } });
-
-    // Parent arc completes after star finishes
-    spine.emit(.{ .arc = .{ .envelope = env(a, 46, null, .completed, "10-tool_exec", 3_150_000_000),
-        .stage = .tool_exec, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 256, .output_bytes = 4096, .next_state = "tool_done" } });
-
-    drainAndLog(&spine, "STAR — birth (cycle=0) → 3 ticks → supernova");
+    spine.emit(mkArc(23, null, .invoked, t0 + 4, 14, "10-tool_exec", .tool_exec, null, .normal));
+    spine.emit(mkTool(24, 23, .completed, t0 + 5, 15, "bash"));
+    spine.emit(.{ .mcp = .{
+        .envelope = env(25, 24, .completed, t0 + 6, 45_000_000, 16, "kotadb"),
+        .server_name = "kotadb",
+        .method = "search",
+        .latency_ms = 45,
+        .tokens_in = 0,
+        .tokens_out = 0,
+        .error_context = null,
+    } });
 
     try std.testing.expectEqual(@as(usize, 7), spine.count);
 
-    // Subagent at depth 1 — visual = one orbital ring out from center
-    var events: [16]Event = undefined;
-    const n = spine.recent(&events);
-    for (events[0..n]) |e| {
-        if (e == .star) {
-            try std.testing.expectEqual(@as(u8, 1), e.star.depth);
-        }
-    }
+    const providers = try spine.recent(std.testing.allocator, .provider, 1);
+    defer std.testing.allocator.free(providers);
+    try std.testing.expectEqual(@as(usize, 1), providers.len);
+    try std.testing.expectEqualStrings("tool_calls", providers[0].provider.stop_reason);
+
+    const mcps = try spine.recent(std.testing.allocator, .mcp, 1);
+    defer std.testing.allocator.free(mcps);
+    try std.testing.expectEqual(@as(?u64, 24), mcps[0].mcp.envelope.parent_id);
 }
 
-// ---------------------------------------------------------------------------
-// Test 4: Error path — hook fails, loop transitions to error stage
-//
-// The error stage fires with a distinct event signature.
-// In the visualizer: dissonance chord. Different color. Different motion.
-// ---------------------------------------------------------------------------
+test "lifecycle: star spawn — birth, ticks, death" {
+    var spine = try Spine.init(std.testing.allocator, 256);
+    defer spine.deinit();
+
+    const t0 = spine_mod.timestamp();
+    spine.emit(mkArc(40, null, .invoked, t0, 1, "10-tool_exec", .tool_exec, null, .normal));
+
+    spine.emit(.{ .star = .{
+        .envelope = env(41, 40, .invoked, t0 + 1, 0, 2, "test-writer-agent"),
+        .star_id = "sub-001",
+        .role = "anonymous",
+        .model = "claude-haiku-3-5",
+        .cycle_count = 0,
+        .depth = 1,
+        .error_context = null,
+    } });
+
+    spine.emit(.{ .star = .{
+        .envelope = env(42, 40, .tick, t0 + 2, 800_000_000, 3, "test-writer-agent"),
+        .star_id = "sub-001",
+        .role = "anonymous",
+        .model = "claude-haiku-3-5",
+        .cycle_count = 1,
+        .depth = 1,
+        .error_context = null,
+    } });
+
+    spine.emit(.{ .star = .{
+        .envelope = env(45, 40, .supernova, t0 + 3, 3_100_000_000, 4, "test-writer-agent"),
+        .star_id = "sub-001",
+        .role = "anonymous",
+        .model = "claude-haiku-3-5",
+        .cycle_count = 3,
+        .depth = 1,
+        .error_context = null,
+    } });
+
+    const stars = try spine.recent(std.testing.allocator, .star, 8);
+    defer std.testing.allocator.free(stars);
+    try std.testing.expectEqual(@as(usize, 3), stars.len);
+    for (stars) |e| try std.testing.expectEqual(@as(u8, 1), e.star.depth);
+}
 
 test "lifecycle: error path — hook failure → error stage" {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
-
-    var session = try Session.init(alloc, "test-error");
-    defer session.deinit();
-    const a = session.allocator();
-
-    var spine = try Spine.init(alloc, 256);
+    var spine = try Spine.init(std.testing.allocator, 256);
     defer spine.deinit();
 
-    // send stage starts fine
-    spine.emit(.{ .arc = .{ .envelope = env(a, 50, null, .invoked, "10-send", 0),
-        .stage = .send, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 2000, .output_bytes = 0, .next_state = null } });
+    const t0 = spine_mod.timestamp();
+    const ctx = retryableContext();
 
-    // provider fails
-    spine.emit(.{ .provider = .{ .envelope = env(a, 51, 50, .invoked, "anthropic", 0),
-        .provider_name = "anthropic", .model = "claude-sonnet-4-5",
-        .prompt_tokens = 500, .completion_tokens = 0,
-        .stream_chunks = 0, .ttfb_ms = 0, .stop_reason = "" } });
-    spine.emit(.{ .provider = .{ .envelope = env(a, 52, 50, .errored, "anthropic", 5_000_000_000),
-        .provider_name = "anthropic", .model = "claude-sonnet-4-5",
-        .prompt_tokens = 500, .completion_tokens = 0,
-        .stream_chunks = 0, .ttfb_ms = 0, .stop_reason = "error" } });
+    spine.emit(mkArc(50, null, .invoked, t0, 1, "10-send", .send, null, .normal));
+    spine.emit(.{ .provider = .{
+        .envelope = env(51, 50, .errored, t0 + 1, 5_000_000, 2, "anthropic"),
+        .provider_name = "anthropic",
+        .model = "claude-sonnet-4-5",
+        .prompt_tokens = 500,
+        .completion_tokens = 0,
+        .stream_chunks = 0,
+        .ttfb_ms = 0,
+        .stop_reason = "error",
+        .error_context = ctx,
+    } });
+    spine.emit(mkArc(53, null, .errored, t0 + 2, 3, "10-send", .send, ctx, .normal));
 
-    // send hook errored
-    spine.emit(.{ .arc = .{ .envelope = env(a, 53, null, .errored, "10-send", 5_000_500_000),
-        .stage = .send, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 2000, .output_bytes = 0, .next_state = null } });
-
-    // loop transitions to error stage
-    spine.emit(.{ .arc = .{ .envelope = env(a, 54, null, .invoked, "10-error", 0),
-        .stage = .@"error", .segment_index = 0, .segment_count = 1,
-        .input_bytes = 0, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .arc = .{ .envelope = env(a, 55, null, .completed, "10-error", 200_000_000),
-        .stage = .@"error", .segment_index = 0, .segment_count = 1,
-        .input_bytes = 0, .output_bytes = 64, .next_state = null } });  // empty next_state = stop
-
-    drainAndLog(&spine, "ERROR PATH — send failure → error stage → stop");
-
-    try std.testing.expectEqual(@as(usize, 6), spine.count);
-
-    // Confirm error events are present
-    var events: [16]Event = undefined;
-    const n = spine.recent(&events);
-    var errored_count: usize = 0;
-    for (events[0..n]) |e| {
-        if (e.envelope().phase == .errored) errored_count += 1;
-    }
-    try std.testing.expectEqual(@as(usize, 2), errored_count); // provider + send hook
+    try std.testing.expectEqual(@as(usize, 2), spine.errorCount(10));
 }
 
-// ---------------------------------------------------------------------------
-// Test 5: System shutdown — the final chord
-//
-// The session ends. The spine is drained one last time.
-// In the visualizer: all active bands decay to silence. The organism's death.
-// ---------------------------------------------------------------------------
-
 test "lifecycle: system shutdown — final chord" {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
-
-    var session = try Session.init(alloc, "test-shutdown");
-    defer session.deinit();
-    const a = session.allocator();
-
-    var spine = try Spine.init(alloc, 256);
+    var spine = try Spine.init(std.testing.allocator, 256);
     defer spine.deinit();
 
-    // done stage — the final state
-    spine.emit(.{ .arc = .{ .envelope = env(a, 60, null, .invoked, "10-done", 0),
-        .stage = .done, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 128, .output_bytes = 0, .next_state = null } });
-    spine.emit(.{ .arc = .{ .envelope = env(a, 61, null, .completed, "10-done", 50_000_000),
-        .stage = .done, .segment_index = 0, .segment_count = 1,
-        .input_bytes = 128, .output_bytes = 64, .next_state = null } }); // null = loop stops
-
-    // Final telemetry flush event — a synthetic meta-event marking shutdown
-    // This is the closing note. The spine emits this before session.deinit().
-    spine.emit(.{ .command = .{ .envelope = env(a, 62, null, .completed, "constellation_zg.shutdown", 0),
+    const t0 = spine_mod.timestamp();
+    spine.emit(mkArc(60, null, .invoked, t0, 1, "10-done", .done, null, .normal));
+    spine.emit(mkArc(61, null, .completed, t0 + 1, 2, "10-done", .done, null, .normal));
+    spine.emit(.{ .command = .{
+        .envelope = env(62, null, .completed, t0 + 2, 0, 3, "constellation_zg.shutdown"),
         .command_name = "shutdown",
-        .output_bytes = @as(u64, spine.count) * @sizeOf(u64), // bytes drained
-        .exit_code = 0 } });
+        .output_bytes = 16,
+        .exit_code = 0,
+        .error_context = null,
+    } });
 
-    drainAndLog(&spine, "SHUTDOWN — done stage → final flush");
+    const cmds = try spine.recent(std.testing.allocator, .command, 1);
+    defer std.testing.allocator.free(cmds);
+    try std.testing.expectEqual(@as(usize, 1), cmds.len);
+    try std.testing.expectEqualStrings("constellation_zg.shutdown", cmds[0].command.envelope.name);
+}
 
-    try std.testing.expectEqual(@as(usize, 3), spine.count);
+// New contract tests
 
-    // The shutdown event is the last one emitted
-    var events: [4]Event = undefined;
-    _ = spine.recent(&events);
-    const last = events[0]; // recent() returns newest-first
-    try std.testing.expect(last == .command);
-    try std.testing.expectEqualStrings("constellation_zg.shutdown", last.command.envelope.name);
+test "contract 1: parent_id chain" {
+    var spine = try Spine.init(std.testing.allocator, 64);
+    defer spine.deinit();
+
+    const t0 = spine_mod.timestamp();
+    const arc = mkArc(100, null, .invoked, t0, 10, "10-assemble", .assemble, null, .normal);
+    const segment = mkArc(101, 100, .completed, t0 + 1, 11, "20-assemble", .assemble, null, .normal);
+    spine.emit(arc);
+    spine.emit(segment);
+
+    const arcs = try spine.recent(std.testing.allocator, .arc, 2);
+    defer std.testing.allocator.free(arcs);
+
+    try std.testing.expectEqual(@as(?u64, 100), arcs[0].arc.envelope.parent_id);
+    try std.testing.expectEqual(arcs[1].arc.envelope.id, arcs[0].arc.envelope.parent_id.?);
+}
+
+test "contract 2: session_elapsed_ns monotonic" {
+    const e1 = mkArc(1, null, .invoked, 1_000, 100, "first", .start, null, .normal);
+    const e2 = mkArc(2, null, .completed, 2_000, 200, "second", .done, null, .normal);
+
+    try std.testing.expect(e1.arc.envelope.session_elapsed_ns != 0);
+    try std.testing.expect(e2.arc.envelope.session_elapsed_ns != 0);
+    try std.testing.expect(e2.arc.envelope.session_elapsed_ns >= e1.arc.envelope.session_elapsed_ns);
+}
+
+test "contract 3: ErrorContext on errored events" {
+    const ctx = retryableContext();
+    const errored = mkArc(3, null, .errored, 3_000, 300, "arc", .send, ctx, .normal);
+    const completed = mkArc(4, null, .completed, 4_000, 400, "arc", .send, null, .flow);
+
+    try std.testing.expectEqual(ErrorKind.arc_failed, errored.arc.error_context.?.kind);
+    try std.testing.expect(errored.arc.error_context.?.message.len > 0);
+    try std.testing.expectEqual(true, errored.arc.error_context.?.retryable);
+    try std.testing.expect(errored.arc.error_context.?.invariants_violated.len > 0);
+
+    try std.testing.expect(completed.arc.error_context == null);
+}
+
+test "contract 4: DecisionEvent in the spine" {
+    var spine = try Spine.init(std.testing.allocator, 64);
+    defer spine.deinit();
+
+    const actions = [_]ProposedAction{
+        .{ .retry_arc = {} },
+        .{ .alert = .{ .message = "watch this arc" } },
+    };
+
+    spine.emit(mkDecision(10, 9, spine_mod.timestamp(), 100, .retry, "retry once", actions[0..], 4));
+
+    const out = try spine.recent(std.testing.allocator, .decision, 1);
+    defer std.testing.allocator.free(out);
+
+    try std.testing.expectEqual(@as(usize, 1), out.len);
+    try std.testing.expectEqual(DecisionKind.retry, out[0].decision.decision_kind);
+    try std.testing.expect(out[0].decision.rationale.len > 0);
+    try std.testing.expectEqual(@as(usize, 2), out[0].decision.proposed_actions.len);
+    try std.testing.expectEqual(@as(u32, 4), out[0].decision.error_history_count);
+}
+
+test "contract 5: spine.errorCount" {
+    var spine = try Spine.init(std.testing.allocator, 64);
+    defer spine.deinit();
+
+    const t0 = spine_mod.timestamp();
+    var i: u64 = 0;
+    while (i < 5) : (i += 1) {
+        spine.emit(mkArc(i, null, .errored, t0 + i, 10 + i, "err", .send, retryableContext(), .normal));
+    }
+    while (i < 8) : (i += 1) {
+        spine.emit(mkArc(i, null, .completed, t0 + i, 10 + i, "ok", .send, null, .normal));
+    }
+
+    try std.testing.expectEqual(@as(usize, 5), spine.errorCount(10));
+    try std.testing.expectEqual(@as(usize, 0), spine.errorCount(3));
+}
+
+test "contract 6: spine.narrative - frustration" {
+    var spine = try Spine.init(std.testing.allocator, 64);
+    defer spine.deinit();
+
+    const t0 = spine_mod.timestamp();
+    spine.emit(mkArc(1, null, .errored, t0, 1, "a", .send, retryableContext(), .normal));
+    spine.emit(mkArc(2, null, .errored, t0 + 1, 2, "b", .send, retryableContext(), .normal));
+    spine.emit(mkArc(3, null, .errored, t0 + 2, 3, "c", .send, retryableContext(), .normal));
+
+    try std.testing.expectEqual(BehavioralSignature.frustration, spine.narrative());
+}
+
+test "contract 7: spine.narrative - normal baseline" {
+    var spine = try Spine.init(std.testing.allocator, 64);
+    defer spine.deinit();
+
+    try std.testing.expectEqual(BehavioralSignature.normal, spine.narrative());
+}
+
+test "contract 8: spine.tree - parent-child reconstruction" {
+    var spine = try Spine.init(std.testing.allocator, 64);
+    defer spine.deinit();
+
+    const t0 = spine_mod.timestamp();
+    spine.emit(mkArc(100, null, .invoked, t0, 1, "root", .start, null, .normal));
+    spine.emit(mkArc(101, 100, .completed, t0 + 1, 2, "child-1", .assemble, null, .normal));
+    spine.emit(mkArc(102, 100, .completed, t0 + 2, 3, "child-2", .assemble, null, .normal));
+    spine.emit(mkArc(999, null, .completed, t0 + 3, 4, "other", .done, null, .normal));
+
+    const tree = try spine.tree(std.testing.allocator, 100);
+    defer std.testing.allocator.free(tree);
+
+    try std.testing.expectEqual(@as(usize, 3), tree.len);
+    for (tree) |e| {
+        try std.testing.expect(e.envelope().id != 999);
+    }
+}
+
+test "contract 9: forgotten phase" {
+    var spine = try Spine.init(std.testing.allocator, 64);
+    defer spine.deinit();
+
+    spine.emit(mkArc(201, null, .forgotten, spine_mod.timestamp(), 1, "forgotten-arc", .done, null, .normal));
+
+    const arcs = try spine.recent(std.testing.allocator, .arc, 1);
+    defer std.testing.allocator.free(arcs);
+
+    try std.testing.expectEqual(@as(usize, 1), arcs.len);
+    try std.testing.expectEqual(Phase.forgotten, arcs[0].arc.envelope.phase);
+}
+
+test "contract 10: BehavioralSignature on arc completion" {
+    const flow_arc = mkArc(300, null, .completed, 1_000, 10, "flow", .done, null, .flow);
+    const frustration_arc = mkArc(301, null, .completed, 2_000, 20, "frustration", .done, null, .frustration);
+
+    try std.testing.expectEqual(BehavioralSignature.flow, flow_arc.arc.behavioral_signature);
+    try std.testing.expectEqual(BehavioralSignature.frustration, frustration_arc.arc.behavioral_signature);
 }

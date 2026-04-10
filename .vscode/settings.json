@@ -1,8 +1,0 @@
-{
-  "zig.zls.path": "/opt/homebrew/bin/zls",
-  "zig.path": "/Users/jcbbge/bin/zig",
-  "[zig]": {
-    "editor.formatOnSave": true,
-    "editor.defaultFormatter": "ziglang.vscode-zig"
-  }
-}
