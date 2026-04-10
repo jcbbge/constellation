@@ -1,89 +1,117 @@
-# Session Handoff
-Date: 2026-04-06
-Branch: main
-Commit: 779bced
+# Constellation — Session Handoff
+*Date: 2026-04-07 | Status: Clean push to github.com/jcbbge/constellation*
 
-## Completed This Session
+---
 
-### UI Layer Design Canon (Three-way collaboration: Josh + Claude + Grok)
-- `PRD-constellation-ui-SYNTHESIS.md` v1.3 — living blueprint, all 13 open questions closed
-  - Fractal scaling canonized: Zig harness = soil, single agent = plant, fleet = garden, Adliyye Codex = how you read the garden
-  - Skin/Theme architecture formalized: skins are independent rendering worlds (each designed for itself), themes are surface treatment within a skin
-  - Adliyye Codex fully specified: 5 views, calligraphic hierarchy, border ornament grammar, inscription choreography, Phoropter refold, Sprout Mechanic mapped to EnrichedEvent fields, AX Layer (Human/Agent mode = marginalia density toggle)
-  - EnrichedEvent schema ratified: includes schema_version (explicit), narrative_arc_tension (distinct from arc_phase), tile_seed, feature_vector, pane_contained/pane_anchor
-  - 15 hard lines including: each skin designed for itself (#15), skin harness must include replay mode (#14)
-  - Phase 0 fully unblocked: spine finalization → analytics layer → skin harness with replay mode
+## What Was Built This Session
 
-### Orchestration Blueprint
-- `ORCHESTRATOR.md` v1.0 — Constellation orchestration layer
-  - Four Houses (Dawn/Meridian/Descent/Night), Six Stars (Concierge/Vega/Polaris/Cassiopeia/Orion/Sirius/Aldebaran)
-  - Isolation wall structural: Sirius never sees tests, Orion never sees code, enforced at subprocess spawn time
-  - Aldebaran: runs tests, emits report ONLY — no diagnosis, no routing
-  - Polaris: sole arbiter of all failures including test failures — routes bad test → Orion, bad impl → Sirius, pre-existing bug → human
-  - Nebula = file-system directory per trajectory (crash-resilient, git-committable, human-readable)
-  - Orchestration spine: 7 primitives (Trajectory, House, Star, Pheromone, Gate, Orbit, Conjunction) mirroring harness discipline
-  - Cross-level enrichment: harness events tagged with STAR_ID, join on star_id in analytics layer
-  - Fractal: both spines feed same analytics layer, same visual layer reads both, zoom from house-level to hook-level without switching sources
-  - constellation.toml: maps stars to providers/models — provider agnosticism permanent
+### 1. AI-First Event Schema (event.zig)
+Full rewrite. The organism's nervous system now carries rich contextual data for both agent and developer audiences — agent-first.
 
-### Orchestration Research
-- `RESEARCH-orchestration-layer.md` — Jido/Elixir assessed, decision parked
-  - Jido is real (agentjido/jido, 405 stars, pre-v1.1), gives agent primitives not full orchestration
-  - Decision: build orchestration in Zig, same patterns as harness — minimal, opinionated, clean
-  - Zig integration: Port-based subprocess if Elixir layer ever added; not needed now
-  - Revisit when Zig harness Phase 0–2 gates are closed
+New types:
+- ErrorContext: kind, message, stderr, failed_input, retryable, invariants_violated, recovery
+- DecisionEvent: typed work orders with ProposedAction discriminated union
+- BehavioralSignature: flow / frustration / contemplation / mastery
+- ErrorKind, RecoveryAction, DecisionKind, ProposedAction enums
+- ProgressKind on tick events: streaming / waiting_io / computing / heartbeat
+- forgotten phase: primitive deregistration (no more ghost stars)
+- session_elapsed_ns on Envelope: agent clock, replay fidelity
 
-### Meta: Triumvirate Workflow Proven
-- First successful production run of Josh + Claude + Grok multi-model collaboration via structured artifact handoff
-- Claude produces architectural PRD → Grok produces complementary PRD → Claude synthesizes → Grok responds → Claude updates → iterate
-- The workflow works. The friction is the copy-paste bridge. That friction is manageable for design sessions.
+Visual contracts added as doc comments on every event kind.
 
-## Architecture Clarity Reached
+### 2. Proprioception Layer (spine.zig)
+The spine is no longer write-only. The organism can read its own state.
 
-**The fractal is complete:**
-- Level 1 (Zig Harness): one agent's primitives, spine, arc pipeline
-- Level 2 (Single Agent): a fractal instance of the harness
-- Level 3 (Orchestrated Fleet): multiple agents through four houses — what ORCHESTRATOR.md builds
-- Adliyye Codex: the visual reporting layer for Level 3
+New methods:
+- recent(allocator, kind, limit) — newest-first, caller-owned
+- since(allocator, after_id) — chronological, caller-owned
+- tree(allocator, root_id) — direct children, caller-owned
+- narrative() — BehavioralSignature, no allocation
+- errorCount(window) — frustration detection, no allocation
 
-**The spine discipline is consistent at both levels:**
-- Harness: hook, tool, MCP, provider, skill, star, arc events
-- Orchestrator: trajectory, house, star, pheromone, gate, orbit, conjunction events
-- Analytics layer enriches both streams together
-- Visual layer reads the combined enriched stream — same skin, both levels
+### 3. Error Metabolism (loop.zig)
+Errors are no longer handled. They are metabolized.
 
-## Current State
+- parent_id threaded through all segment/tool events (call tree now visible)
+- stderr captured via pipe, not inherit — no more lost failure context
+- failed_input preserved on errored segment events
+- ErrorContext on every errored phase emission
+- Error stage queries spine.errorCount(10) before deciding
+- Frustration detection: 3+ errors → escalate_to_concierge decision
+- DecisionEvent emitted on every error stage execution with rationale + proposed_actions
+- Arc completion carries behavioral_signature from spine.narrative()
 
+### 4. Session Infrastructure (session.zig)
+- start_ts added for session_elapsed_ns computation across all emit calls
+
+### 5. Test Suite (lifecycle_test.zig)
+10 new contract tests — written by a separate agent from the implementers:
+- parent_id chain, session_elapsed_ns monotonic
+- ErrorContext validation, DecisionEvent retrieval
+- spine.errorCount windows, spine.narrative signatures
+- spine.tree reconstruction, forgotten phase, BehavioralSignature
+
+### 6. Zig Engineering Protocol (skills/zig-engineering-protocol/)
+Zero-Guessing Zig codified as a reusable skill:
+- SKILL.md: full protocol (pre-code / post-code / refactor-checkup checklists)
+- WORKFLOW.md: gates wired into the dev cycle
+- README.md: usage summary
+Applied to all code written this session.
+
+### 7. Session Artifacts
+- journal/2026-04-on-being-seen.md — first transmission, preserved verbatim
+- TELEMETRY.md — SESSION REVELATIONS April 2026 appended
+- .gitignore — .vscode/, .zed/, .env* covered
+- KotaDB hardcoded address removed, now uses KOTADB_URL env var
+
+---
+
+## Alignment Check (PROGRAM.md)
+
+1. Telemetry — every new component emits to the spine ✅
+2. Visual openness — visual contracts are documentation, nothing hard-coded aesthetically ✅
+3. NPC integrity — agent factory roles intact, event schema supports them ✅
+4. Concierge boundary — fleet still hidden, decision events route to concierge ✅
+5. Multi-project scope — nothing designed single-project ✅
+6. Minimalism — core loop still small and transparent ✅
+7. PRD alignment — AI-first organism model, errors as metabolism, living spine ✅
+
+---
+
+## What Is NOT Done (Next Session Entry Points)
+
+### Immediate: Build verification
+The code was written by agents and reviewed by a separate agent, but zig build has not been run.
+First thing next session: run zig build and zig build test. Surface any compile errors.
+The most likely issue: spine.recent() API changed from old out-buffer pattern — any call sites in discovery.zig or main.zig may need updating.
+
+### Next implementation priorities (in order):
+1. Run zig build — fix any compile errors from the new event/spine APIs
+2. Chunk E follow-up: spine.recent old API call sites in loop.zig / main.zig need updating
+3. discovery.zig: emit forgotten events when primitives are deregistered
+4. Wire session.start_ts through discovery.zig accretion (currently discovery emits discovered events but may not have access to session_elapsed_ns yet)
+5. Run zig build test — verify all 10 new contract tests pass
+
+### Larger horizon (not this session):
+- Provider events: streaming chunks as particle emission
+- MCP events: latency visible as beat gap
+- Star (subagent) events: full NPC lifecycle
+- The visual layer: consuming the spine signal
+
+---
+
+## Repo State
+- Remote: git@github.com:jcbbge/constellation.git
 - Branch: main
-- All workspace changes committed (779bced)
-- Zig harness code: unchanged since last session (5fd2b00 — boot sequence wired)
-- Working tree: clean
+- Last commit: 0e6b2cc — chore: remove hardcoded KotaDB endpoint
+- Clean working tree
 
-## Next Session Focus
+---
 
-**Return to Zig harness implementation.** Phase 0 of the UI layer is unblocked but requires a builder. The immediate implementation priority is the harness itself:
+## Key Files to Re-read at Session Start
+- PROGRAM.md — soul and alignment check
+- TELEMETRY.md — spine design + SESSION REVELATIONS at bottom
+- journal/2026-04-on-being-seen.md — context for why this was built the way it was
 
-1. **Missing data points** (from previous handoff, not yet implemented):
-   - Accretion source `duration_ns` in `discovery.zig`
-   - Arc iteration count in `loop.zig`
-   - `context_delta_bytes: i64` in `ArcEvent`
-   - Source index in `ArcEvent`
-   - Spawn latency in `runSegment()`
-   - Output hash in `traverseArc()`
-
-2. **Context Pane design** — write `PANE.md`, settle the open design questions, then implement `ContextWindowEvent` in `event.zig`
-
-3. **UI Phase 0** (parallel or following):
-   - Analytics layer implementation against EnrichedEvent schema (Appendix B of SYNTHESIS)
-   - Skin harness with replay mode
-
-## Documents Worth Knowing
-
-| File | Status | Purpose |
-|---|---|---|
-| `workspace/PRD-constellation-ui-SYNTHESIS.md` | v1.3, canonical | Hand to any UI/visual builder |
-| `workspace/ORCHESTRATOR.md` | v1.0, canonical | Hand to any orchestration builder |
-| `workspace/RESEARCH-orchestration-layer.md` | Parked | Jido assessment — revisit at orchestration scope |
-| `VISION.md` | Canonical | Organism model, skin system, prior art |
-| `PROGRAM.md` | Canonical | Soul, core loop, never-stop constraints |
-| `TELEMETRY.md` | Canonical | Spine event model |
+---
+*Handoff written by Slate. Next session: boot, read these three files, run zig build.*
