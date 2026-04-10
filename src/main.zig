@@ -52,15 +52,14 @@ pub fn main(init: std.process.Init) !void {
     try writer.print("accretion: sources={d} primitives={d}\n", .{ accretion.sources_walked, accretion.total });
     try writer.print("spine events: {d}\n", .{spine.count});
 
-    // Print last N events
-    var events: [16]@import("core/event.zig").Event = undefined;
-    const n = spine.recent(&events);
-    var i: usize = 0;
-    while (i < n) : (i += 1) {
-        const e = events[i];
+    // Drain full spine — all events since session start, chronological order
+    const events = try spine.since(allocator, 0);
+    defer allocator.free(events);
+    for (events) |e| {
         const env = e.envelope();
-        try writer.print("  [id={d}] {s} phase={s} dur={d}ns\n", .{
+        try writer.print("  [id={d} elapsed={d}ns] {s} phase={s} dur={d}ns\n", .{
             env.id,
+            env.session_elapsed_ns,
             env.name,
             @tagName(env.phase),
             env.duration_ns,

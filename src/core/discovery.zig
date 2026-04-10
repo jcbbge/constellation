@@ -483,6 +483,7 @@ fn emitDiscovered(spine: *Spine, session: *Session, primitive: Primitive) void {
             .phase = .discovered,
             .ts = spine_mod.timestamp(),
             .duration_ns = 0,
+            .session_elapsed_ns = 0,
             .name = pname,
         },
         .stage = primitiveStage(primitive),
@@ -492,6 +493,9 @@ fn emitDiscovered(spine: *Spine, session: *Session, primitive: Primitive) void {
         .output_bytes = 0,
         .exit_code = 0,
         .next_state = null,
+        .error_context = null,
+        .behavioral_signature = .normal,
+        .progress_kind = null,
     } });
 }
 
@@ -508,6 +512,7 @@ fn emitAccretionMarker(spine: *Spine, session: *Session, source_path: []const u8
             .phase = phase,
             .ts = spine_mod.timestamp(),
             .duration_ns = 0,
+            .session_elapsed_ns = 0,
             .name = label,
         },
         .stage = .sources,
@@ -517,6 +522,9 @@ fn emitAccretionMarker(spine: *Spine, session: *Session, source_path: []const u8
         .output_bytes = 0,
         .exit_code = 0,
         .next_state = null,
+        .error_context = null,
+        .behavioral_signature = .normal,
+        .progress_kind = null,
     } });
 }
 

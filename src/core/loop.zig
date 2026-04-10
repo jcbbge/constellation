@@ -104,7 +104,7 @@ pub fn run(
                 null,
                 null,
                 false,
-                &.{ .abort = {} },
+                &[_]RecoveryAction{ .{ .abort = {} } },
             ) catch null;
             _ = emitArc(
                 spine,
@@ -142,7 +142,7 @@ pub fn run(
                     null,
                     null,
                     false,
-                    &.{ .escalate_to_concierge = {} },
+                    &[_]RecoveryAction{ .{ .escalate_to_concierge = {} } },
                 ) catch null;
                 state.last_error_context = gate_ctx;
                 const failed_event_id = emitArc(
@@ -281,7 +281,7 @@ pub fn run(
                 null,
                 null,
                 false,
-                &.{ .escalate_to_concierge = {} },
+                &[_]RecoveryAction{ .{ .escalate_to_concierge = {} } },
             ) catch null;
             state.last_error_context = arc_ctx;
             const failed_event_id = emitArc(
@@ -488,7 +488,7 @@ fn traverseArc(
                 failed_input,
                 null,
                 true,
-                &.{ .retry_segment = {} },
+                &[_]RecoveryAction{ .{ .retry_segment = {} } },
             ) catch return error.OutOfMemory;
 
             _ = emitSegment(
@@ -556,7 +556,7 @@ fn traverseArc(
                 failed_input,
                 stderr_slice,
                 true,
-                &.{ .retry_segment = {} },
+                &[_]RecoveryAction{ .{ .retry_segment = {} } },
             ) catch return error.OutOfMemory;
 
             _ = emitSegment(
