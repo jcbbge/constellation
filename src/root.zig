@@ -1,18 +1,18 @@
-//! By convention, root.zig is the root source file when making a package.
-const std = @import("std");
-const Io = std.Io;
+//! constellation-zg — root module.
+//! Re-exports the public API surface of the core library.
+//! Consumers import this to get access to the spine, event schema, and session.
 
-/// This is a documentation comment to explain the `printAnotherMessage` function below.
-///
-/// Accepting an `Io.Writer` instance is a handy way to write reusable code.
-pub fn printAnotherMessage(writer: *Io.Writer) Io.Writer.Error!void {
-    try writer.print("Run `zig build test` to run the tests.\n", .{});
-}
+pub const event = @import("core/event.zig");
+pub const spine = @import("core/spine.zig");
+pub const session = @import("core/session.zig");
+pub const discovery = @import("core/discovery.zig");
+pub const loop = @import("core/loop.zig");
 
-pub fn add(a: i32, b: i32) i32 {
-    return a + b;
-}
-
-test "basic add functionality" {
-    try std.testing.expect(add(3, 7) == 10);
+test {
+    // Pull in all tests from the core modules.
+    _ = @import("core/event.zig");
+    _ = @import("core/spine.zig");
+    _ = @import("core/loop.zig");
+    _ = @import("core/discovery.zig");
+    _ = @import("core/lifecycle_test.zig");
 }

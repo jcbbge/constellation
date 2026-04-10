@@ -20,10 +20,6 @@ const KindTag = std.meta.Tag(Event);
 
 const log = std.log.scoped(.spine);
 
-/// Default ring buffer capacity.
-/// 4096 events * ~64 bytes each = ~256KB. Fits in L2 cache.
-pub const DEFAULT_CAPACITY: usize = 4096;
-
 const QueryError = SpineError || Allocator.Error;
 
 const FLOW_WINDOW: usize = 5;
@@ -33,6 +29,9 @@ const CONTEMPLATION_IDLE_NS: u64 = 30_000_000_000;
 const MASTERY_MIN_SEGMENTS: u8 = 8;
 
 pub const Spine = struct {
+    /// Default ring buffer capacity. 4096 events covers ~1 full session with headroom.
+    pub const DEFAULT_CAPACITY: usize = 4096;
+
     buffer: []Event,
     capacity: usize,
     head: usize, // next write position

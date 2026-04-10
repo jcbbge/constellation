@@ -472,59 +472,164 @@ fn parseRegistryJson(
 // Spine emission helpers
 // ---------------------------------------------------------------------------
 
-/// Emit a `discovered` event for a primitive. The opening note.
+/// Emit a discovered event for a primitive. The opening note.
+/// Emits the CORRECT event kind for each primitive type — a discovered tool
+/// emits a ToolEvent, a discovered skill emits a SkillEvent, etc.
+/// This is critical: spine.recent(alloc, .tool, n) must return discovered tools.
 fn emitDiscovered(spine: *Spine, session: *Session, primitive: Primitive) void {
     const alloc = session.allocator();
+    const ts_now = spine_mod.timestamp();
+    const elapsed = if (ts_now >= session.start_ts) ts_now - session.start_ts else 0;
     const pname = alloc.dupe(u8, primitive.name()) catch return;
-    spine.emit(.{ .arc = .{
-        .envelope = .{
-            .id = spine.count,
-            .parent_id = null,
-            .phase = .discovered,
-            .ts = spine_mod.timestamp(),
-            .duration_ns = 0,
-            .session_elapsed_ns = 0,
-            .name = pname,
+    const id = spine.count;
+
+    switch (primitive) {
+        .arc => |a| spine.emit(.{ .arc = .{
+            .envelope = .{
+                .id = id, .parent_id = null, .phase = .discovered,
+                .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
+                .name = pname,
+            },
+            .stage = a.stage,
+            .segment_index = a.segment_index,
+            .segment_count = 0,
+            .input_bytes = 0, .output_bytes = 0, .exit_code = 0,
+            .next_state = null, .error_context = null,
+            .behavioral_signature = .normal, .progress_kind = null,
+        } }),
+        .tool => spine.emit(.{ .tool = .{
+            .envelope = .{
+                .id = id, .parent_id = null, .phase = .discovered,
+                .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
+                .name = pname,
+            },
+            .tool_name = pname,
+            .input_bytes = 0, .output_bytes = 0, .exit_code = 0,
+            .error_context = null, .progress_kind = null,
+        } }),
+        .skill => |s| {
+            const sname = alloc.dupe(u8, s.name) catch return;
+            spine.emit(.{ .skill = .{
+                .envelope = .{
+                    .id = id, .parent_id = null, .phase = .discovered,
+                    .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
+                    .name = pname,
+                },
+                .skill_name = sname,
+                .content_bytes = 0,
+                .injection_target = "system",
+                .error_context = null,
+            } });
         },
-        .stage = primitiveStage(primitive),
-        .segment_index = 0,
-        .segment_count = 0,
-        .input_bytes = 0,
-        .output_bytes = 0,
-        .exit_code = 0,
-        .next_state = null,
-        .error_context = null,
-        .behavioral_signature = .normal,
-        .progress_kind = null,
-    } });
+        .command => |c| {
+            const cname = alloc.dupe(u8, c.name) catch return;
+            spine.emit(.{ .command = .{
+                .envelope = .{
+                    .id = id, .parent_id = null, .phase = .discovered,
+                    .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
+                    .name = pname,
+                },
+                .command_name = cname,
+                .output_bytes = 0, .exit_code = 0,
+                .error_context = null,
+            } });
+        },
+        .provider => |p| {
+            const proto = alloc.dupe(u8, p.protocol) catch return;
+            spine.emit(.{ .provider = .{
+                .envelope = .{
+                    .id = id, .parent_id = null, .phase = .discovered,
+                    .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
+                    .name = pname,
+                },
+                .provider_name = pname,
+                .model = proto,
+                .prompt_tokens = 0, .completion_tokens = 0,
+                .stream_chunks = 0, .ttfb_ms = 0,
+                .stop_reason = "discovered",
+                .error_context = null,
+            } });
+        },
+        .star => |s| {
+            const role = alloc.dupe(u8, s.role) catch return;
+            spine.emit(.{ .star = .{
+                .envelope = .{
+                    .id = id, .parent_id = null, .phase = .discovered,
+                    .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
+                    .name = pname,
+                },
+                .star_id = pname,
+                .role = role,
+                .model = "unknown",
+                .cycle_count = 0, .depth = 0,
+                .error_context = null,
+            } });
+        },
+        .mcp => |m| {
+            const url = alloc.dupe(u8, m.url) catch return;
+            spine.emit(.{ .mcp = .{
+                .envelope = .{
+                    .id = id, .parent_id = null, .phase = .discovered,
+                    .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
+                    .name = pname,
+                },
+                .server_name = pname,
+                .method = url,
+                .latency_ms = m.port,
+                .tokens_in = 0, .tokens_out = 0,
+                .error_context = null,
+            } });
+        },
+        .rule => |r| {
+            const rname = alloc.dupe(u8, r.name) catch return;
+            spine.emit(.{ .rule = .{
+                .envelope = .{
+                    .id = id, .parent_id = null, .phase = .discovered,
+                    .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
+                    .name = pname,
+                },
+                .rule_name = rname,
+                .matched_path = pname,
+                .content_bytes = 0,
+                .error_context = null,
+            } });
+        },
+        .plugin => |p| {
+            const plname = alloc.dupe(u8, p.name) catch return;
+            spine.emit(.{ .plugin = .{
+                .envelope = .{
+                    .id = id, .parent_id = null, .phase = .discovered,
+                    .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
+                    .name = pname,
+                },
+                .plugin_name = plname,
+                .trigger_event = "discovered",
+                .payload_bytes = 0,
+                .error_context = null,
+            } });
+        },
+    }
 }
 
-/// Emit a source-level marker: invoked = entering, completed = exiting.
-/// Used to make source boundaries visible in the spine.
+/// Emit a source-level accretion boundary marker.
+/// invoked = entering source, completed = exiting source.
+/// Uses .sources stage so visual layer can distinguish from primitive events.
 fn emitAccretionMarker(spine: *Spine, session: *Session, source_path: []const u8, phase: Phase) void {
     const alloc = session.allocator();
-    // ac: prefix — source boundary marker. Distinguishable from primitive events by visual layer.
+    const ts_now = spine_mod.timestamp();
+    const elapsed = if (ts_now >= session.start_ts) ts_now - session.start_ts else 0;
     const label = std.fmt.allocPrint(alloc, "ac:{s}", .{source_path}) catch return;
     spine.emit(.{ .arc = .{
         .envelope = .{
-            .id = spine.count,
-            .parent_id = null,
-            .phase = phase,
-            .ts = spine_mod.timestamp(),
-            .duration_ns = 0,
-            .session_elapsed_ns = 0,
+            .id = spine.count, .parent_id = null, .phase = phase,
+            .ts = ts_now, .duration_ns = 0, .session_elapsed_ns = elapsed,
             .name = label,
         },
         .stage = .sources,
-        .segment_index = 0,
-        .segment_count = 0,
-        .input_bytes = 0,
-        .output_bytes = 0,
-        .exit_code = 0,
-        .next_state = null,
-        .error_context = null,
-        .behavioral_signature = .normal,
-        .progress_kind = null,
+        .segment_index = 0, .segment_count = 0,
+        .input_bytes = 0, .output_bytes = 0, .exit_code = 0,
+        .next_state = null, .error_context = null,
+        .behavioral_signature = .normal, .progress_kind = null,
     } });
 }
 

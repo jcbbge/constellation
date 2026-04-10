@@ -361,10 +361,30 @@ pub const DecisionEvent = struct {
     error_history_count: u32,
 };
 
+/// Session lifecycle telemetry — the organism taking its first breath.
+/// boot: emitted before accretion begins. shutdown: emitted after loop exits.
+/// These are first-class spine events, not log lines.
+// visual_contract: {
+//   amplitude: 1.0 (full — the organism exists),
+//   color_phase: phase,
+//   mass: primitive_count (boot) / total_events (shutdown),
+//   velocity: 0 (instantaneous),
+//   orbital_distance: 0 (the center)
+// }
+pub const SessionEvent = struct {
+    envelope: Envelope,
+    session_id: []const u8,
+    /// Number of primitives discovered (meaningful on shutdown; 0 on boot).
+    primitive_count: u32,
+    /// Total spine events emitted this session (meaningful on shutdown; 0 on boot).
+    total_events: u32,
+    /// Loop result string: "completed", "max_turns_exceeded", "hook_error" (shutdown only).
+    result: []const u8,
+};
+
 // ---------------------------------------------------------------------------
 // Event tagged union
 // ---------------------------------------------------------------------------
-
 /// Single telemetry sample. Active tag identifies primitive kind.
 pub const Event = union(enum) {
     arc: ArcEvent,
@@ -377,44 +397,59 @@ pub const Event = union(enum) {
     rule: RuleEvent,
     plugin: PluginEvent,
     decision: DecisionEvent,
+    session: SessionEvent,
 
     /// Returns the event envelope containing identity, phase, and timing fields.
     pub fn envelope(self: Event) Envelope {
         return switch (self) {
+            .session => |e| e.envelope,
             inline else => |e| e.envelope,
         };
     }
 
     /// Returns the globally unique monotonic event id.
     pub fn id(self: Event) u64 {
-        return self.envelope().id;
+        return switch (self) {
+            .session => |e| e.envelope.id,
+            inline else => |e| e.envelope.id,
+        };
     }
 
     /// Returns the current lifecycle phase of this event.
     pub fn phase(self: Event) Phase {
-        return self.envelope().phase;
+        return switch (self) {
+            .session => |e| e.envelope.phase,
+            inline else => |e| e.envelope.phase,
+        };
     }
 
     /// Returns the CLOCK_MONOTONIC nanosecond timestamp of this event.
     pub fn ts(self: Event) u64 {
-        return self.envelope().ts;
+        return switch (self) {
+            .session => |e| e.envelope.ts,
+            inline else => |e| e.envelope.ts,
+        };
     }
 
     /// Returns the name of the primitive that emitted this event.
     pub fn name(self: Event) []const u8 {
-        return self.envelope().name;
+        return switch (self) {
+            .session => |e| e.envelope.name,
+            inline else => |e| e.envelope.name,
+        };
     }
 
     /// Returns the execution duration in nanoseconds. Zero if the event is still in-flight.
     pub fn duration_ns(self: Event) u64 {
-        return self.envelope().duration_ns;
+        return switch (self) {
+            .session => |e| e.envelope.duration_ns,
+            inline else => |e| e.envelope.duration_ns,
+        };
     }
 };
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
-
 test "Event: arc variant round-trips through envelope()" {
     const e = Event{ .arc = .{
         .envelope = .{
@@ -504,4 +539,25 @@ test "Event: all variants compile (size check)" {
     _ = @sizeOf(RuleEvent);
     _ = @sizeOf(PluginEvent);
     _ = @sizeOf(DecisionEvent);
+    _ = @sizeOf(SessionEvent);
+}
+
+test "Event: session boot and shutdown variants" {
+    const boot = Event{ .session = .{
+        .envelope = .{
+            .id = 0,
+            .parent_id = null,
+            .phase = .invoked,
+            .ts = 1000,
+            .duration_ns = 0,
+            .session_elapsed_ns = 0,
+            .name = "dev-boot",
+        },
+        .session_id = "dev-boot",
+        .primitive_count = 0,
+        .total_events = 0,
+        .result = "",
+    } };
+    try std.testing.expectEqual(Phase.invoked, boot.phase());
+    try std.testing.expectEqualStrings("dev-boot", boot.name());
 }

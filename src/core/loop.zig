@@ -50,6 +50,13 @@ const RecoveryAction = event_mod.RecoveryAction;
 const BehavioralSignature = event_mod.BehavioralSignature;
 const DecisionKind = event_mod.DecisionKind;
 const ProposedAction = event_mod.ProposedAction;
+
+// Buffer sizes for process I/O. Bounded to prevent runaway memory use.
+// Segment stdout is read into an arena-allocated slice (unbounded by design — output is the payload).
+// Stderr is capped: we only need enough to diagnose a failure, not replay it.
+const SEGMENT_STDERR_CAP: usize = 4096;
+const SEGMENT_IO_BUF: usize = 4096;
+
 pub const LoopConfig = struct {
     max_turns: usize = 100,
     /// Colon-separated source directories, mirrors HARNESS_SOURCES.
@@ -692,7 +699,7 @@ fn runSegment(io: std.Io, alloc: Allocator, path: []const u8, input: []const u8)
     }) catch return error.SpawnFailed;
 
     if (child.stdin) |stdin_file| {
-        var write_buf: [4096]u8 = undefined;
+        var write_buf: [SEGMENT_IO_BUF]u8 = undefined;
         var w = stdin_file.writer(io, &write_buf);
         w.interface.writeAll(input) catch return error.StdinWriteFailed;
         w.interface.flush() catch return error.StdinWriteFailed;
@@ -701,18 +708,17 @@ fn runSegment(io: std.Io, alloc: Allocator, path: []const u8, input: []const u8)
     }
 
     const output: []const u8 = if (child.stdout) |stdout_file| blk: {
-        var read_buf: [4096]u8 = undefined;
+        var read_buf: [SEGMENT_IO_BUF]u8 = undefined;
         var r = stdout_file.reader(io, &read_buf);
         break :blk r.interface.allocRemaining(alloc, .unlimited) catch return error.StdoutReadFailed;
     } else try alloc.dupe(u8, "{}");
-
     const term = child.wait(io) catch return error.WaitFailed;
     const exit_code: u8 = switch (term) {
         .exited => |code| @intCast(@min(code, 255)),
         else => 1,
     };
 
-    var stderr_capture: [4096]u8 = [_]u8{0} ** 4096;
+    var stderr_capture: [SEGMENT_STDERR_CAP]u8 = [_]u8{0} ** SEGMENT_STDERR_CAP;
     var stderr_len: usize = 0;
     if (exit_code != 0) {
         if (child.stderr) |stderr_file| {
@@ -995,7 +1001,7 @@ fn emitSegment(
         .exit_code = exit_code,
         .next_state = next_state,
         .error_context = error_context,
-        .behavioral_signature = .normal,
+        .behavioral_signature = sp.narrative(),
         .progress_kind = progress_kind,
     } });
 
