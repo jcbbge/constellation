@@ -208,9 +208,10 @@ test "strict memory test" {
 
 ```bash
 # Query KotaDB for stdlib patterns
-curl -s -X POST http://127.0.0.1:3099/ \
+curl -s -X POST "${KOTADB_URL:-http://127.0.0.1:3099}" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"query":"YOUR QUERY","filters":{"repository":"ziglang/zig"}}}}'
+# Set KOTADB_URL in your environment to override the default endpoint.
 
 # Or cross-reference directly against the dev stdlib
 ls /tmp/zig-aarch64-macos-0.16.0-dev.3073+28ae5d415/lib/std/
